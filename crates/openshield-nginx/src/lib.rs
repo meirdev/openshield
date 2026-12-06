@@ -70,6 +70,10 @@ use openshield_core::{
 use crate::challenge::ChallengeState;
 use crate::request::{header_pairs, inspect_request_body, request_data, send_response};
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub struct Module;
 
 impl HttpModule for Module {

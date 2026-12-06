@@ -19,6 +19,7 @@ ngx.workspace = true
 nginx-sys.workspace = true
 log.workspace = true
 form_urlencoded.workspace = true
+mimalloc = { workspace = true, optional = true, features = ["local_dynamic_tls"] }
 
 [dev-dependencies]
 serde_json.workspace = true
@@ -27,8 +28,9 @@ serde_json.workspace = true
 # The `ngx_modules` export table that nginx looks for in a dynamic module
 # built outside its own build system (plain `cargo build`). Turn it off when
 # building through nginx's `--add-dynamic-module`.
-default = ["export-modules"]
+default = ["export-modules", "mimalloc"]
 export-modules = []
+mimalloc = ["dep:mimalloc"]
 # Build against a bundled copy of the nginx source instead of
 # `NGINX_BUILD_DIR`. For development and tests; production builds should
 # target the exact nginx they will load into.

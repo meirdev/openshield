@@ -4,7 +4,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
 use std::process::{Child, Command};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp};
@@ -16,18 +18,32 @@ fn examples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")
 }
 
+/// A listener on a port no other listener in this test process was given.
+///
+/// [`free_port`] drops its probe before the proxy binds, so the kernel may
+/// hand that port to a parallel test's proxy or upstream; the proxy then
+/// fails to bind, and its test talks to whatever got the port. Every port
+/// goes through here, so none is handed out twice.
+fn listen_unique() -> TcpListener {
+    static TAKEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if TAKEN.lock().unwrap().insert(port) {
+            return listener;
+        }
+    }
+}
+
+/// A port for the proxy to listen on.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    listen_unique().local_addr().unwrap().port()
 }
 
 /// A minimal HTTP/1.1 server answering every request with `200` and a JSON
 /// echo, closing the connection after each response.
 fn spawn_upstream() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen_unique();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

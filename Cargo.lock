@@ -2308,6 +2308,7 @@ version = "0.2.0"
 dependencies = [
  "form_urlencoded",
  "log",
+ "mimalloc",
  "nginx-sys",
  "ngx",
  "openshield-core",

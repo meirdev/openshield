@@ -9,6 +9,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -123,18 +125,32 @@ fn nginx_binary() -> PathBuf {
     bin
 }
 
+/// A listener on a port no other listener in this test process was given.
+///
+/// [`free_port`] drops its probe before nginx binds, so the kernel may hand
+/// that port to a parallel test's nginx or upstream; nginx then fails to
+/// bind, and its test talks to whatever got the port. Every port goes
+/// through here, so none is handed out twice.
+fn listen_unique() -> TcpListener {
+    static TAKEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if TAKEN.lock().unwrap().insert(port) {
+            return listener;
+        }
+    }
+}
+
+/// A port for nginx to listen on.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    listen_unique().local_addr().unwrap().port()
 }
 
 /// Answers every request with `200` and `echo:<method> <uri> len=<body bytes>`.
 /// Paths under `/slow` get the body in two writes with a pause between them.
 fn spawn_upstream() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen_unique();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
