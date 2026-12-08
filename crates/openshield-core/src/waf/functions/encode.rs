@@ -11,7 +11,7 @@ pub fn encode_base64(input: &[u8]) -> Cow<'_, [u8]> {
     )
 }
 
-pub fn hex_encode(input: &[u8]) -> Cow<'_, [u8]> {
+pub fn encode_hex(input: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(hex::encode(input).into_bytes())
 }
 
@@ -50,22 +50,22 @@ mod tests {
     }
 
     #[test]
-    fn hex_encode_known_vector() {
-        assert_eq!(&*hex_encode(&[0xde, 0xad, 0xbe, 0xef]), b"deadbeef");
-        assert_eq!(&*hex_encode(b""), b"");
+    fn encode_hex_known_vector() {
+        assert_eq!(&*encode_hex(&[0xde, 0xad, 0xbe, 0xef]), b"deadbeef");
+        assert_eq!(&*encode_hex(b""), b"");
     }
 
     #[test]
     fn hex_roundtrip() {
         let data = b"\x00\x01\x02\xfe\xff";
-        let encoded = hex_encode(data);
-        assert_eq!(&*decode::hex_decode(&encoded), data);
+        let encoded = encode_hex(data);
+        assert_eq!(&*decode::decode_hex(&encoded), data);
     }
 
     #[test]
     fn digests_are_raw_bytes() {
         // Known "abc" vectors (RFC 1321, RFC 3174, FIPS 180-2).
-        let hex = |d: Cow<'_, [u8]>| String::from_utf8(hex_encode(&d).into_owned()).unwrap();
+        let hex = |d: Cow<'_, [u8]>| String::from_utf8(encode_hex(&d).into_owned()).unwrap();
         assert_eq!(md5(b"abc").len(), 16);
         assert_eq!(hex(md5(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
         assert_eq!(sha1(b"abc").len(), 20);

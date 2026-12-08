@@ -113,7 +113,7 @@ pub fn decode_base64(input: &[u8]) -> Cow<'_, [u8]> {
 }
 
 /// Input that is not hex passes through.
-pub fn hex_decode(input: &[u8]) -> Cow<'_, [u8]> {
+pub fn decode_hex(input: &[u8]) -> Cow<'_, [u8]> {
     hex::decode(input).map_or(Cow::Borrowed(input), Cow::Owned)
 }
 
@@ -228,11 +228,11 @@ mod tests {
     }
 
     #[test]
-    fn hex_decode_roundtrip_and_invalid() {
-        assert_eq!(&*hex_decode(b"6162"), b"ab");
+    fn decode_hex_roundtrip_and_invalid() {
+        assert_eq!(&*decode_hex(b"6162"), b"ab");
         // Odd-length / non-hex input is returned unchanged.
-        assert!(matches!(hex_decode(b"xyz"), Cow::Borrowed(b"xyz")));
-        assert_eq!(&*hex_decode(b"616"), b"616");
+        assert!(matches!(decode_hex(b"xyz"), Cow::Borrowed(b"xyz")));
+        assert_eq!(&*decode_hex(b"616"), b"616");
     }
 
     #[test]

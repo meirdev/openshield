@@ -45,6 +45,8 @@ pub fn register_all(b: &mut wirefilter_engine::SchemeBuilder, token_ids: &[Strin
 
     // String functions (non-polymorphic)
     b.add_function("len", generic::LenFunction).unwrap();
+    b.add_function("coalesce", generic::CoalesceFunction)
+        .unwrap();
     b.add_function("has_key", generic::HasKeyFunction).unwrap();
     b.add_function("has_value", generic::HasValueFunction)
         .unwrap();
@@ -75,8 +77,8 @@ pub fn register_all(b: &mut wirefilter_engine::SchemeBuilder, token_ids: &[Strin
     )
     .unwrap();
     b.add_function(
-        "hex_decode",
-        BytesTransformFunction::new("hex_decode", decode::hex_decode),
+        "decode_hex",
+        BytesTransformFunction::new("decode_hex", decode::decode_hex),
     )
     .unwrap();
     b.add_function(
@@ -92,8 +94,8 @@ pub fn register_all(b: &mut wirefilter_engine::SchemeBuilder, token_ids: &[Strin
     )
     .unwrap();
     b.add_function(
-        "hex_encode",
-        BytesTransformFunction::new("hex_encode", encode::hex_encode),
+        "encode_hex",
+        BytesTransformFunction::new("encode_hex", encode::encode_hex),
     )
     .unwrap();
     for (name, digest) in [
