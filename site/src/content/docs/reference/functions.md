@@ -9,7 +9,7 @@ Transforms operate on strings, with `[*]` applying them to each element of an ar
 
 ## Transforms
 
-Names and behaviour follow Cloudflare's [rules language functions](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/), with additions for attack detection.
+Names and behaviour follow Cloudflare's [rules language functions](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/), with additions for decoding attack payloads.
 
 | Function                                     | Returns                                                                                                    |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -19,8 +19,8 @@ Names and behaviour follow Cloudflare's [rules language functions](https://devel
 | `url_decode(s)`, `url_decode(s, "options")`  | `%XX` and `+` decoded. Options: `u` also decodes `%uXXXX` to UTF-8, `r` repeats until nothing changes      |
 | `html_entity_decode(s)`                      | With HTML entities decoded                                                                                 |
 | `decode_base64(s)`, `encode_base64(s)`       | Base64 decoding and encoding                                                                               |
-| `hex_decode(s)`, `hex_encode(s)`             | Hex decoding and encoding                                                                                  |
-| `md5(s)`, `sha1(s)`, `sha256(s)`, `sha512(s)` | The raw binary digest; wrap in `hex_encode` for hex, e.g. `hex_encode(sha256(s))`                         |
+| `decode_hex(s)`, `encode_hex(s)`             | Hex decoding, and encoding as lowercase hex with two characters per byte                                   |
+| `md5(s)`, `sha1(s)`, `sha256(s)`, `sha512(s)` | The raw binary digest; wrap in `encode_hex` for hex, e.g. `encode_hex(sha256(s))`                         |
 | `regex_replace(s, "pattern", "replacement")` | All matches replaced (Cloudflare replaces only the first); the pattern is compiled once                    |
 
 ## Strings
@@ -40,6 +40,22 @@ Names and behaviour follow Cloudflare's [rules language functions](https://devel
 | ------------ | --------------------------------- |
 | `any(array)` | `true` if any element is `true`   |
 | `all(array)` | `true` if every element is `true` |
+
+## Missing values
+
+A lookup that finds nothing, such as a header the request lacks or an index past the end of an array, gives a missing value, and so do most functions given one. A missing value is never equal to anything and always not-equal, so give it a fallback before comparing.
+
+| Function            | Returns                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| `coalesce(a, b, …)` | The first argument that is not missing; missing if all are. Takes two or more arguments of one type |
+
+```text
+# The path must equal the expected_path argument, or "/" when there is none.
+http.request.uri.path eq coalesce(http.request.uri.args["expected_path"][0], "/")
+coalesce(lookup_json_integer(http.request.body.raw, "quantity"), 0) > 1000
+```
+
+`lookup_json_string` gives `""` rather than a missing value, so compare its result with `""` instead.
 
 ## Maps and arrays
 

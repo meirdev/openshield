@@ -263,10 +263,49 @@ impl FunctionDefinition for ExceptFunction {
                 .into_iter()
                 .filter(|(key, _)| !excluded.iter().any(|m| m.matches(key)))
                 .map(Ok::<_, TypeMismatchError>);
-            Map::try_from_iter(value_type, kept)
-                .ok()
-                .map(LhsValue::Map)
+            Map::try_from_iter(value_type, kept).ok().map(LhsValue::Map)
         })
+    }
+}
+
+#[derive(Debug)]
+pub struct CoalesceFunction;
+
+impl FunctionDefinition for CoalesceFunction {
+    fn check_param(
+        &self,
+        _: &ParserSettings,
+        params: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>,
+        next_param: &FunctionParam<'_>,
+        _: Option<&mut FunctionDefinitionContext>,
+    ) -> Result<(), FunctionParamError> {
+        match params.next() {
+            Some(first) => next_param.expect_val_type(std::iter::once(first.get_type().into())),
+            None => Ok(()),
+        }
+    }
+
+    fn return_type(
+        &self,
+        params: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>,
+        _: Option<&FunctionDefinitionContext>,
+    ) -> Type {
+        params.next().unwrap().get_type()
+    }
+
+    fn arg_count(&self) -> (usize, Option<usize>) {
+        (2, None)
+    }
+
+    fn compile(
+        &self,
+        _: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>,
+        _: Option<FunctionDefinitionContext>,
+    ) -> Box<dyn for<'i, 'a> Fn(FunctionArgs<'i, 'a>) -> Option<LhsValue<'a>> + Sync + Send + 'static>
+    {
+        // Arguments are evaluated as they are pulled, so those after the
+        // first present one are never computed.
+        Box::new(|args| args.flatten().next())
     }
 }
 
@@ -317,6 +356,7 @@ mod tests {
 
         fn request() -> RequestData {
             let mut req = empty_request();
+            req.path = "/".into();
             req.query = "X-My-Header=1&b=2".into();
             req.headers = vec![
                 ("x-my-header".into(), "1".into()),
@@ -351,6 +391,68 @@ mod tests {
             assert!(!eval(
                 r#"has_key(http.request.headers, http.request.uri.args.names[0])"#
             ));
+        }
+
+        #[test]
+        fn coalesce_returns_the_first_present_argument() {
+            assert!(eval(
+                r#"coalesce(http.request.uri.args["missing"][0], "/") == "/""#
+            ));
+            assert!(eval(
+                r#"coalesce(http.request.uri.args["b"][0], "/") == "2""#
+            ));
+            assert!(eval(
+                r#"coalesce(http.request.headers["x-a"][0], http.request.uri.args["x"][0], http.request.headers["accept"][1]) == "*/*""#
+            ));
+            // Cloudflare's example: the path must equal `expected_path`,
+            // or `/` when that argument is absent.
+            assert!(eval(
+                r#"http.request.uri.path eq coalesce(http.request.uri.args["expected_path"][0], "/")"#
+            ));
+            assert!(!eval(
+                r#"http.request.uri.path eq coalesce(http.request.uri.args["b"][0], "/")"#
+            ));
+            // A function result that is missing falls through too.
+            assert!(eval(
+                r#"coalesce(lookup_json_integer(http.request.uri.query, "a"), 0) == 0"#
+            ));
+        }
+
+        #[test]
+        fn coalesce_is_missing_when_every_argument_is() {
+            // Missing compares like a missing lookup: never equal, always
+            // not-equal.
+            let expr =
+                r#"coalesce(http.request.headers["x-a"][0], http.request.headers["x-b"][0])"#;
+            assert!(!eval(&format!(r#"{expr} == """#)));
+            assert!(eval(&format!(r#"{expr} != """#)));
+            assert!(eval(&format!(
+                r#"coalesce({expr}, "default") == "default""#
+            )));
+        }
+
+        #[test]
+        fn coalesce_over_other_types() {
+            assert!(eval(
+                r#"coalesce(len(http.request.headers["x-a"][0]), 0) == 0"#
+            ));
+            assert!(eval(
+                r#"len(coalesce(http.request.headers["x-a"], http.request.headers["accept"])) == 2"#
+            ));
+        }
+
+        #[test]
+        fn coalesce_needs_two_arguments_of_one_type() {
+            let scheme = scheme();
+            assert!(scheme.parse(r#"coalesce(http.host) == "a""#).is_err());
+            assert!(scheme.parse(r#"coalesce(http.host, 1) == "a""#).is_err());
+            assert!(
+                scheme
+                    .parse(
+                        r#"len(coalesce(http.request.headers.names, http.request.uri.args)) == 1"#
+                    )
+                    .is_err()
+            );
         }
 
         #[test]
