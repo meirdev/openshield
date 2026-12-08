@@ -17,9 +17,6 @@ audit_log:
 # Include the field values that made each rule match in the audit log.
 log_payloads: true
 
-# Per-request counters that rules add to and later rules check.
-scores: [sqli, xss]
-
 lists:
   - name: blocked_ips
     kind: ip
@@ -47,24 +44,6 @@ schemas:
     file: ./openapi/petstore.yaml
 
 rulesets:
-  # Detections are scored rather than blocked outright, so a later rule can
-  # decide on the total.
-  - name: detections
-    description: Injection detection on query arguments
-    rules:
-      - id: sqli-args
-        categories: [sqli]
-        action: score
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
-        action_parameters:
-          scores: [{name: sqli, increment: 10}]
-      - id: xss-args
-        categories: [xss]
-        action: score
-        expression: "any(detect_xss(url_decode(http.request.uri.args.values[*])))"
-        action_parameters:
-          scores: [{name: xss, increment: 10}]
-
   - name: main
     kind: root
     rules:
@@ -89,21 +68,6 @@ rulesets:
           mitigation_timeout: 60
         action_parameters:
           response: {status_code: 429, content: "too many login attempts"}
-
-      - id: run-detections
-        action: execute
-        expression: "true"
-        action_parameters:
-          id: detections
-
-      # Scores are refreshed at the start of each phase, so the total is
-      # checked one phase after the detections ran.
-      - id: block-injection
-        phase: request_body
-        action: block
-        expression: "score.sqli >= 10 or score.xss >= 10"
-        action_parameters:
-          response: {status_code: 403, content: "injection detected"}
 
       - id: private-needs-jwt
         action: block

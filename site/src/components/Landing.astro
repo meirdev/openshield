@@ -7,12 +7,6 @@ const paths = [
   { number: '03', label: 'GO DEEPER', title: 'Learn the language.', text: 'Turn fields, functions, and a little logic into precisely the policy you need.', link: 'rules/expressions/', action: 'Explore expressions', icon: 'm8 5-6 7 6 7m8-14 6 7-6 7m-3-15-2 16' },
 ];
 const examples = [
-  { id: 'injection', label: 'Stop SQL injection', description: 'Decode the input. Detect the injection. Block the request.', code: `# Inside a root ruleset
-- id: block-sqli
-  action: block
-  expression: >-
-    any(detect_sqli(url_decode_uni(
-      http.request.uri.args.values[*])))`, request: "GET /search?q=1' OR '1'='1", result: '403 · Blocked', link: 'protections/injection-detection/' },
   { id: 'jwt', label: 'Protect your API', description: 'Require a valid token for requests to your API.', code: `# Requires a JWT configuration named "api"
 - id: api-needs-token
   action: block
@@ -26,11 +20,22 @@ const examples = [
     schema_validation.violated
   action_parameters:
     response: {status_code: 400}`, request: 'GET /items?limit=hello · expected integer', result: '400 · Blocked', link: 'protections/schema-validation/' },
+  { id: 'ratelimit', label: 'Slow down abuse', description: 'Count requests per client. Block the excess.', code: `# Inside a root ruleset
+- id: login-attempts
+  action: block
+  expression: >-
+    http.request.uri.path == "/login"
+  ratelimit:
+    characteristics: [ip.src]
+    period: 60
+    requests_per_period: 5
+  action_parameters:
+    response: {status_code: 429}`, request: 'POST /login · 6th in a minute', result: '429 · Blocked', link: 'rules/rate-limiting/' },
 ];
 const topics = [
   { number: '01', title: 'Configuration', text: 'Listeners, upstreams, TLS, and body inspection. Make it yours.', links: [['Overview', 'configuration/overview/'], ['Proxy settings', 'configuration/proxy/']] },
   { number: '02', title: 'Rules & logic', text: 'Build a policy from expressions, actions, lists, and scores.', links: [['Rulesets', 'rules/rulesets/'], ['Rate limiting', 'rules/rate-limiting/']] },
-  { number: '03', title: 'Protections', text: 'Layer injection detection, token validation, and challenges.', links: [['Injection detection', 'protections/injection-detection/'], ['Turnstile', 'protections/turnstile-challenges/']] },
+  { number: '03', title: 'Protections', text: 'Layer token validation, schema checks, and challenges.', links: [['JWT validation', 'protections/jwt-validation/'], ['Turnstile', 'protections/turnstile-challenges/']] },
   { number: '04', title: 'Reference', text: 'Every field and function, ready when you need the details.', links: [['Fields', 'reference/fields/'], ['Functions', 'reference/functions/']] },
   { number: '05', title: 'Operations', text: 'Run, reload, and see exactly what your firewall is doing.', links: [['Running in production', 'operations/running/'], ['Metrics', 'operations/metrics/']] },
   { number: '06', title: 'Request lifecycle', text: 'Five phases, from the first request header to the final log.', links: [['Understand phases', 'rules/phases/'], ['Audit logs', 'operations/logs/']] },

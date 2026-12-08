@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Transforms and detectors operate on strings, with `[*]` applying them to each element of an array. You can then combine boolean results with `any` or `all`. For functions that also accept arrays directly, the distinction matters: `len(array)` counts elements, while `len(array[*])` measures each element.
+Transforms operate on strings, with `[*]` applying them to each element of an array. You can then combine boolean results with `any` or `all`. For functions that also accept arrays directly, the distinction matters: `len(array)` counts elements, while `len(array[*])` measures each element.
 
 ## Transforms
 
@@ -22,13 +22,6 @@ Names and behaviour follow Cloudflare's [rules language functions](https://devel
 | `hex_decode(s)`, `hex_encode(s)`             | Hex decoding and encoding                                                                                  |
 | `md5(s)`, `sha1(s)`, `sha256(s)`, `sha512(s)` | The raw binary digest; wrap in `hex_encode` for hex, e.g. `hex_encode(sha256(s))`                         |
 | `regex_replace(s, "pattern", "replacement")` | All matches replaced (Cloudflare replaces only the first); the pattern is compiled once                    |
-
-## Detection
-
-| Function         | Returns                                                             |
-| ---------------- | ------------------------------------------------------------------- |
-| `detect_sqli(s)` | `true` if the string would change the meaning of an SQL query       |
-| `detect_xss(s)`  | `true` if the string would execute if reflected into HTML           |
 
 ## Strings
 
@@ -59,7 +52,7 @@ Names and behaviour follow Cloudflare's [rules language functions](https://devel
 
 ```text
 # Inspect query values except those named "trusted".
-any(detect_sqli(except(http.request.uri.args, "trusted")[*][*]))
+any(except(http.request.uri.args, "trusted")[*][*] contains "../")
 ```
 
 Because `except` returns a map of arrays, the example uses `[*][*]` to reach each value. The `.names` and `.values` fields belong to the original request data and are not properties of the returned map.

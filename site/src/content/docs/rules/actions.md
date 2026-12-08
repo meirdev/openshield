@@ -36,12 +36,12 @@ Use a valid HTTP status code in a request phase. In `response_body`, only `conte
 ## Scores
 
 ```yaml
-- id: sqli-args
+- id: traversal-args
   action: score
-  expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+  expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
   action_parameters:
     scores:
-      - name: sqli
+      - name: suspicious
         increment: 10
 ```
 

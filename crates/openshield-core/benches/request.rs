@@ -65,19 +65,19 @@ rulesets:
     rules:
       - id: sqli-args
         action: score
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] matches r"(?i)\x27\s*or\s*\x27|union\s+select")'
         action_parameters: {scores: [{name: sqli, increment: 10}]}
       - id: xss-args
         action: score
-        expression: "any(detect_xss(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] matches r"(?i)<script|javascript:|\bon\w+\s*=")'
         action_parameters: {scores: [{name: xss, increment: 10}]}
       - id: sqli-cookies
         action: score
-        expression: "any(detect_sqli(url_decode(http.request.cookies.values[*])))"
+        expression: 'any(url_decode(http.request.cookies.values[*])[*] matches r"(?i)\x27\s*or\s*\x27|union\s+select")'
         action_parameters: {scores: [{name: sqli, increment: 5}]}
       - id: sqli-ua
         action: score
-        expression: "detect_sqli(http.user_agent)"
+        expression: 'http.user_agent matches r"(?i)union\s+select"'
         action_parameters: {scores: [{name: sqli, increment: 3}]}
   - name: main
     kind: root
@@ -598,7 +598,7 @@ mod alt {
         }
         let mut map = TypedMap::new();
         for (k, values) in groups {
-            map.insert(k.as_bytes().into(), values);
+            map.insert(WfBytes::from(k.as_bytes().to_vec()), values);
         }
         map
     }
@@ -724,16 +724,12 @@ fn expressions(c: &mut Criterion) {
             r#"lower(http.request.uri.path) matches "\.(php|asp|jsp)$""#,
         ),
         (
-            "sqli_args",
-            "any(detect_sqli(url_decode(http.request.uri.args.values[*])))",
+            "regex_args",
+            r#"any(url_decode(http.request.uri.args.values[*])[*] matches r"(?i)\x27\s*or\s*\x27|union\s+select")"#,
         ),
         (
-            "xss_args",
-            "any(detect_xss(url_decode(http.request.uri.args.values[*])))",
-        ),
-        (
-            "sqli_cookies",
-            "any(detect_sqli(url_decode(http.request.cookies.values[*])))",
+            "regex_cookies",
+            r#"any(url_decode(http.request.cookies.values[*])[*] matches r"(?i)\x27\s*or\s*\x27|union\s+select")"#,
         ),
         (
             "header_lookup",

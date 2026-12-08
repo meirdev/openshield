@@ -202,7 +202,7 @@ fn read_response(reader: &mut BufReader<TcpStream>) -> Option<(String, String)> 
 /// Sends `path` on a raw connection. If the response advertises keep-alive,
 /// the connection must really stay usable: a client that pools it would
 /// otherwise send its next request into a closed socket.
-fn assert_keepalive_honest(proxy: &Proxy, what: &str, path: &str) {
+fn assert_keepalive_honest(proxy: &Proxy, what: &str, request: &str) {
     let addr = proxy.url.trim_start_matches("http://");
     let stream = TcpStream::connect(addr).unwrap();
     stream
@@ -210,9 +210,8 @@ fn assert_keepalive_honest(proxy: &Proxy, what: &str, path: &str) {
         .unwrap();
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
-    let request = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n");
 
-    writer.write_all(request(path).as_bytes()).unwrap();
+    writer.write_all(request.as_bytes()).unwrap();
     let (status, connection) =
         read_response(&mut reader).unwrap_or_else(|| panic!("{what}: no response"));
     if connection == "close" {
@@ -220,11 +219,15 @@ fn assert_keepalive_honest(proxy: &Proxy, what: &str, path: &str) {
     }
     // A write may still land in the kernel buffer of a closing socket; the
     // missing response is what shows the connection was not kept alive.
-    let _ = writer.write_all(request("/").as_bytes());
+    let _ = writer.write_all(raw_get("/").as_bytes());
     assert!(
         read_response(&mut reader).is_some(),
         "{what}: {status} said `Connection: {connection}` but the proxy closed the connection"
     );
+}
+
+fn raw_get(path: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n")
 }
 
 /// Sends `request` and checks the status and that the body contains
@@ -265,28 +268,27 @@ async fn example_configuration_end_to_end() {
     )
     .await;
 
-    expect(
-        "sqli in query",
-        client.get(url("/search?q=1'%20OR%20'1'='1")),
-        StatusCode::FORBIDDEN,
-        "injection detected",
-    )
-    .await;
     // Blocked in the request_body phase, where pingora drops the connection
     // afterwards.
-    assert_keepalive_honest(&proxy, "sqli in query", "/search?q=1'%20OR%20'1'='1");
+    let body = r#"{"species":"dragon"}"#;
+    assert_keepalive_honest(
+        &proxy,
+        "api body missing a required property",
+        &format!(
+            "POST /api/v1/pets HTTP/1.1\r\nHost: example.com\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
     // Blocked in the request_headers phase, where the connection is kept
     // alive, and forwarded.
-    assert_keepalive_honest(&proxy, "private api without token", "/api/private/profile");
-    assert_keepalive_honest(&proxy, "plain request", "/");
+    assert_keepalive_honest(
+        &proxy,
+        "private api without token",
+        &raw_get("/api/private/profile"),
+    );
+    assert_keepalive_honest(&proxy, "plain request", &raw_get("/"));
 
-    expect(
-        "xss in query",
-        client.get(url("/search?q=<script>alert(1)</script>")),
-        StatusCode::FORBIDDEN,
-        "injection detected",
-    )
-    .await;
     expect(
         "benign query",
         client.get(url("/search?q=cats")),
@@ -415,8 +417,5 @@ async fn example_configuration_end_to_end() {
     // The blocks above should have produced audit records.
     let logs = proxy.logs();
     assert!(logs.contains("rules: scanners:block"), "{logs}");
-    assert!(
-        logs.contains("rules: sqli-args:score, block-injection:block"),
-        "{logs}"
-    );
+    assert!(logs.contains("rules: invalid-api-body:block"), "{logs}");
 }

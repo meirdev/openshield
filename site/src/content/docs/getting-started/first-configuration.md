@@ -1,6 +1,6 @@
 ---
 title: Your first configuration
-description: "Start a local proxy, block a SQL injection attempt, and verify the result."
+description: "Start a local proxy, block a path traversal attempt, and verify the result."
 sidebar:
   order: 3
 ---
@@ -39,7 +39,7 @@ You should receive `200 OK` and the Python server's directory listing, since the
 
 ## 2. Add a rule
 
-To add SQL injection detection, stop OpenShield with `Ctrl+C` and replace `config.yaml` with this configuration:
+To block path traversal attempts, stop OpenShield with `Ctrl+C` and replace `config.yaml` with this configuration:
 
 ```yaml
 listen: "127.0.0.1:8080"
@@ -49,26 +49,26 @@ rulesets:
   - name: main
     kind: root
     rules:
-      - id: block-sqli
+      - id: block-traversal
         action: block
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
 ```
 
-The root ruleset runs automatically and blocks when any query argument triggers the detector. Validate the updated file and restart the proxy to apply it:
+The root ruleset runs automatically and blocks when any decoded query argument contains `../`. Validate the updated file and restart the proxy to apply it:
 
 ```bash
 openshield --test -c config.yaml
 openshield -c config.yaml
 ```
 
-Compare ordinary input with an injection attempt:
+Compare ordinary input with a traversal attempt:
 
 ```bash
 # Forwarded: 200
-curl -i "http://127.0.0.1:8080/?q=cats"
+curl -i "http://127.0.0.1:8080/?file=report.pdf"
 
 # Blocked: 403
-curl -i --get --data-urlencode "q=1' OR '1'='1" http://127.0.0.1:8080/
+curl -i "http://127.0.0.1:8080/?file=..%2F..%2Fetc%2Fpasswd"
 ```
 
 The blocked response has an empty body. Its audit record on stderr includes:
@@ -76,7 +76,7 @@ The blocked response has an empty body. Its audit record on stderr includes:
 ```json
 {
   "waf_action": "block",
-  "waf_matched_rules": [{ "id": "block-sqli", "action": "block" }]
+  "waf_matched_rules": [{ "id": "block-traversal", "action": "block" }]
 }
 ```
 
@@ -87,9 +87,9 @@ Both requests appear in the access log; only the matching request produces an au
 Replace the rule under `rules:` with this version:
 
 ```yaml
-- id: block-sqli
+- id: block-traversal
   action: block
-  expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+  expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
   action_parameters:
     response:
       status_code: 400
@@ -97,7 +97,7 @@ Replace the rule under `rules:` with this version:
       content: '{"error": "request rejected"}'
 ```
 
-After validating the file and restarting the proxy, repeat the injection request. It should now return `400` with your JSON body.
+After validating the file and restarting the proxy, repeat the traversal request. It should now return `400` with your JSON body.
 
 ## 4. Observe before enforcing
 
@@ -107,7 +107,7 @@ To see what a rule would block while still forwarding requests, add this top-lev
 detection_only: true
 ```
 
-The injection request now reaches the application, though its audit record still says `waf_action: block`. That value records the rule's decision; the access log's `status` shows the response actually sent. See [detection-only behavior](../../configuration/logging/#detection-only-mode) for how other rules and limits are affected.
+The traversal request now reaches the application, though its audit record still says `waf_action: block`. That value records the rule's decision; the access log's `status` shows the response actually sent. See [detection-only behavior](../../configuration/logging/#detection-only-mode) for how other rules and limits are affected.
 
 When you are ready to enforce the policy, set `detection_only: false`, validate, and restart. You can stop both local servers with `Ctrl+C` when finished.
 

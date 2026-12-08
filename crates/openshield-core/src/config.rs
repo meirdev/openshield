@@ -578,7 +578,7 @@ rulesets:
     version: "4.0.0"
     rules:
       - id: "942100"
-        description: SQLi via libinjection
+        description: SQL injection signatures
         ref: https://example.com/942100
         version: "4.0.0"
         categories: [attack-sqli, paranoia-level-1]

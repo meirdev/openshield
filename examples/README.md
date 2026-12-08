@@ -30,10 +30,6 @@ Requests the proxy forwards return the echo application's `200` with a JSON copy
 # Forwarded
 curl -i http://127.0.0.1:8080/
 
-# SQL injection and XSS in query arguments are scored, then blocked: 403
-curl -i "http://127.0.0.1:8080/search?q=1'%20OR%20'1'='1"
-curl -i "http://127.0.0.1:8080/search?q=<script>alert(1)</script>"
-
 # Scanner user agents: 403
 curl -i -A "sqlmap/1.7" http://127.0.0.1:8080/
 
