@@ -1859,17 +1859,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
-name = "libinjectionrs"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b35e2042f461acc92e23665eaecdee7a403e08d7aaa41935dd6cd66c84209be1"
-dependencies = [
- "bitflags",
- "serde_json",
- "smallvec",
-]
-
-[[package]]
 name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2227,7 +2216,6 @@ dependencies = [
  "maxminddb",
  "md-5",
  "multer",
- "openshield-injection",
  "openshield-openapi",
  "pingora-limits",
  "regex",
@@ -2238,15 +2226,6 @@ dependencies = [
  "sha2",
  "uuid",
  "wirefilter-engine",
-]
-
-[[package]]
-name = "openshield-injection"
-version = "0.2.0"
-dependencies = [
- "criterion",
- "libinjectionrs",
- "openshield-injection",
 ]
 
 [[package]]

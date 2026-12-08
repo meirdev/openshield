@@ -52,4 +52,4 @@ Before starting, run `openshield --test -c config.yaml` to validate and initiali
 | [Body inspection](../body-inspection/)                | `max_request_body_buffer`, `request_body_limit_action`, `inspect_response_body`, `max_response_body_buffer`, `response_body_limit_action` |
 | [Logging](../logging/)                                | `logging`, `audit_log`, `log_payloads`, `detection_only`                                                                                  |
 | [Rules](../../rules/rulesets/)                        | `rulesets`, `lists`, `scores`                                                                                                             |
-| [Protections](../../protections/injection-detection/) | `geoip`, `challenge`, `token_configurations`, `schemas`                                                                                   |
+| [Protections](../../protections/geoip/) | `geoip`, `challenge`, `token_configurations`, `schemas`                                                                                   |

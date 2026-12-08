@@ -9,7 +9,6 @@ path = "src/lib.rs"
 
 [dependencies]
 openshield-openapi.workspace = true
-openshield-injection.workspace = true
 wirefilter-engine.workspace = true
 serde.workspace = true
 serde_json.workspace = true

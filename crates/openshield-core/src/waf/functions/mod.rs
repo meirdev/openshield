@@ -1,5 +1,4 @@
 mod decode;
-mod detect;
 mod encode;
 mod generic;
 pub mod helpers;
@@ -10,7 +9,7 @@ mod string;
 
 use std::sync::Arc;
 
-use helpers::{BytesPredicateFunction, BytesTransformFunction};
+use helpers::BytesTransformFunction;
 pub use jwt::{PRESENT_FIELD, RuleCompiler, VALID_FIELD};
 use wirefilter_engine::ConcatFunction;
 
@@ -107,19 +106,6 @@ pub fn register_all(b: &mut wirefilter_engine::SchemeBuilder, token_ids: &[Strin
             .unwrap();
     }
 
-    // Security detection functions (polymorphic: Bytes|Array<Bytes> ->
-    // Bool|Array<Bool>)
-    b.add_function(
-        "detect_sqli",
-        BytesPredicateFunction::new("detect_sqli", detect::detect_sqli),
-    )
-    .unwrap();
-    b.add_function(
-        "detect_xss",
-        BytesPredicateFunction::new("detect_xss", detect::detect_xss),
-    )
-    .unwrap();
-
     // Regex (patterns compiled once at rule-compile time)
     b.add_function("regex_capture", regex::RegexCaptureFunction)
         .unwrap();
@@ -177,15 +163,14 @@ mod tests {
 
     #[test]
     fn transform_over_array() {
-        // Polymorphic Array path: lower() maps element-wise over the array,
-        // feeding its transformed array into detect_sqli's array path.
+        // Polymorphic Array path: lower() maps element-wise over the array.
         assert!(eval_array(
-            "any(detect_sqli(lower(http.request.uri.args.values[*])))",
+            r#"any(lower(http.request.uri.args.values[*])[*] == "select")"#,
             "http.request.uri.args.values",
-            &[b"benign", b"1' OR '1'='1"],
+            &[b"benign", b"SELECT"],
         ));
         assert!(!eval_array(
-            "any(detect_sqli(lower(http.request.uri.args.values[*])))",
+            r#"any(lower(http.request.uri.args.values[*])[*] == "select")"#,
             "http.request.uri.args.values",
             &[b"hello", b"world"],
         ));

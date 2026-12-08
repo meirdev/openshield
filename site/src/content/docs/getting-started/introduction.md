@@ -16,24 +16,24 @@ rulesets:
   - name: main
     kind: root
     rules:
-      - id: block-sqli
+      - id: block-traversal
         action: block
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
 ```
 
-Added to a proxy configuration with `listen` and `upstream`, this rule blocks when any decoded query argument triggers SQL injection detection. The query **field** supplies the values, the **functions** decode and inspect them, and the **expression** combines the results into a match. The `block` **action** determines what happens next.
+Added to a proxy configuration with `listen` and `upstream`, this rule blocks when any decoded query argument contains `../`. The query **field** supplies the values, the **function** decodes them, and the **expression** combines the results into a match. The `block` **action** determines what happens next.
 
 ## Detections become fields, rules decide
 
 Use these capabilities together in a policy:
 
-- **Injection detection** for SQL injection and XSS, behind transforms that undo the encodings attackers use.
+- **Transforms** that undo the encodings attackers use, ahead of string, list and regex matching.
 - **JWT validation** against keys you configure, with the token's claims exposed as fields.
 - **Schema validation** of requests against an OpenAPI document, with every violation exposed as fields.
 - **GeoIP**, **IP and string lists**, **per-request scores** and **rate limits** by any combination of fields.
 - **Turnstile challenges** for suspicious clients.
 
-JWT validation, schema validation, and GeoIP populate fields that your rules can use to decide whether to block. Injection detection contributes to the same policy through functions called directly in expressions, so you can combine several signals in one rule.
+JWT validation, schema validation, and GeoIP populate fields that your rules can use to decide whether to block. Transforms and matching functions are called directly in expressions, so you can combine several signals in one rule.
 
 ## Five phases
 

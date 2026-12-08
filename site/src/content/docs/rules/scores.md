@@ -7,30 +7,30 @@ sidebar:
 
 Scores are named integers that start at zero for each request. A matching `score` rule adds an increment and continues evaluation. A rule in a later phase can compare the accumulated score with a threshold.
 
-This WAF fragment adds points for SQL injection signals in query arguments and cookies, then checks the total in `request_body`:
+This WAF fragment adds points for path traversal signals in query arguments and cookies, then checks the total in `request_body`:
 
 ```yaml
-scores: [sqli, xss]
+scores: [suspicious]
 
 rulesets:
   - name: main
     kind: root
     rules:
-      - id: sqli-args
+      - id: traversal-args
         action: score
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
         action_parameters:
-          scores: [{ name: sqli, increment: 10 }]
-      - id: sqli-cookies
+          scores: [{ name: suspicious, increment: 10 }]
+      - id: traversal-cookies
         action: score
-        expression: "any(detect_sqli(url_decode(http.request.cookies.values[*])))"
+        expression: 'any(url_decode(http.request.cookies.values[*])[*] contains "../")'
         action_parameters:
-          scores: [{ name: sqli, increment: 5 }]
+          scores: [{ name: suspicious, increment: 5 }]
 
-      - id: block-injection
+      - id: block-suspicious
         phase: request_body
         action: block
-        expression: "score.sqli >= 10"
+        expression: "score.suspicious >= 10"
 ```
 
 Declare each name in the top-level `scores` list to make it available as `score.{name}`. A matching rule adds its `increment`, which defaults to `1` and may be negative. In this example, one query-argument match adds enough points to block on its own, so the threshold still needs tuning for false positives.

@@ -14,7 +14,7 @@ OpenShield is a reverse proxy and Web Application Firewall (WAF) built on [Cloud
 ## Features
 
 - Rules for request and response headers and bodies
-- SQL injection and XSS detection with OpenShield's own engine, a Rust reimplementation of libinjection's method with fewer false positives
+- Transforms that undo attacker encodings (URL, HTML entities, base64, hex) ahead of string, list and regex matching
 - GeoIP lookups, IP and string lists, and threat scores
 - Per-key rate limits and Turnstile challenges
 - JWT validation with claims available to rules
@@ -38,9 +38,9 @@ rulesets:
   - name: main
     kind: root
     rules:
-      - id: block-sqli
+      - id: block-traversal
         action: block
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
 ```
 
 Check the configuration, then start the proxy:
@@ -50,9 +50,9 @@ Check the configuration, then start the proxy:
 ./target/release/openshield -c config.yaml
 ```
 
-Send requests to `http://127.0.0.1:8080`. This rule returns `403` when it detects SQL injection in a query argument. Other requests are forwarded to your application.
+Send requests to `http://127.0.0.1:8080`. This rule returns `403` when a decoded query argument contains `../`. Other requests are forwarded to your application.
 
-For a configuration that uses every feature, with an application to run it against, see [examples/](examples/).
+For a fuller configuration, with an application to run it against, see [examples/](examples/).
 
 ## Documentation
 

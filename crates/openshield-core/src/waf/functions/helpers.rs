@@ -20,9 +20,6 @@ pub type Transform = Box<dyn for<'a> Fn(&'a [u8]) -> Cow<'a, [u8]> + Send + Sync
 /// one is omitted). An error rejects the rule at parse time.
 pub type TransformBuilder = fn(Option<&[u8]>) -> Result<Transform, String>;
 
-/// Core predicate: &[u8] -> bool
-pub type BytesPredicateFn = fn(&[u8]) -> bool;
-
 /// (Bytes field, Bytes literal) -> Bool
 pub fn bytes_bytes_to_bool(f: FnImpl) -> SimpleFunctionDefinition {
     SimpleFunctionDefinition {
@@ -195,87 +192,6 @@ impl FunctionDefinition for BytesTransformFunction {
                         .collect();
                     Some(LhsValue::Array(
                         Array::try_from_vec(Type::Bytes, out).unwrap(),
-                    ))
-                }
-                _ => None,
-            }
-        })
-    }
-}
-
-/// Bytes|Array<Bytes> -> Bool|Array<Bool>
-/// Applies a predicate to a single value or each element of an array.
-pub struct BytesPredicateFunction {
-    name: &'static str,
-    predicate: BytesPredicateFn,
-}
-
-impl BytesPredicateFunction {
-    pub const fn new(name: &'static str, predicate: BytesPredicateFn) -> Self {
-        Self { name, predicate }
-    }
-}
-
-impl fmt::Debug for BytesPredicateFunction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BytesPredicateFunction({})", self.name)
-    }
-}
-
-impl FunctionDefinition for BytesPredicateFunction {
-    fn check_param(
-        &self,
-        _: &ParserSettings,
-        _params: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>,
-        next_param: &FunctionParam<'_>,
-        _: Option<&mut FunctionDefinitionContext>,
-    ) -> Result<(), FunctionParamError> {
-        next_param.expect_val_type(
-            [ExpectedType::Type(Type::Bytes), ExpectedType::Array]
-                .iter()
-                .cloned(),
-        )
-    }
-
-    fn return_type(
-        &self,
-        params: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>,
-        _: Option<&FunctionDefinitionContext>,
-    ) -> Type {
-        match params.next().unwrap().get_type() {
-            Type::Array(_) => Type::Array(Type::Bool.into()),
-            _ => Type::Bool,
-        }
-    }
-
-    fn arg_count(&self) -> (usize, Option<usize>) {
-        (1, Some(0))
-    }
-
-    fn compile(
-        &self,
-        _: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>,
-        _: Option<FunctionDefinitionContext>,
-    ) -> Box<dyn for<'i, 'a> Fn(FunctionArgs<'i, 'a>) -> Option<LhsValue<'a>> + Sync + Send + 'static>
-    {
-        let predicate = self.predicate;
-        Box::new(move |args| {
-            let arg = args.next()?.ok()?;
-            match arg {
-                LhsValue::Bytes(b) => Some(LhsValue::Bool(predicate(&b))),
-                LhsValue::Array(arr) => {
-                    let out: Vec<LhsValue<'_>> = arr
-                        .into_iter()
-                        .map(|item| {
-                            if let LhsValue::Bytes(b) = item {
-                                LhsValue::Bool(predicate(&b))
-                            } else {
-                                LhsValue::Bool(false)
-                            }
-                        })
-                        .collect();
-                    Some(LhsValue::Array(
-                        Array::try_from_vec(Type::Bool, out).unwrap(),
                     ))
                 }
                 _ => None,

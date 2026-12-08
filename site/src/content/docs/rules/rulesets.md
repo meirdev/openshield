@@ -58,14 +58,14 @@ rulesets:
     description: Shared detection rules
     version: "1.0.0"
     rules:
-      - id: sqli-args
-        categories: [sqli]
+      - id: traversal-args
+        categories: [traversal]
         action: block
-        expression: "any(detect_sqli(url_decode(http.request.uri.args.values[*])))"
-      - id: xss-args
+        expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
+      - id: script-args
         categories: [xss]
         action: block
-        expression: "any(detect_xss(url_decode(http.request.uri.args.values[*])))"
+        expression: 'any(lower(http.request.uri.args.values[*])[*] contains "<script")'
 
   - name: main
     kind: root
@@ -95,10 +95,10 @@ action_parameters:
     action: log # every rule
     enabled: true
     categories:
-      - category: sqli
+      - category: traversal
         action: block
     rules:
-      - id: xss-args
+      - id: script-args
         enabled: false
 ```
 
