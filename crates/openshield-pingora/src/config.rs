@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use openshield_core::BodySettings;
 use openshield_core::config::WafConfig;
 use openshield_core::logging::LogFormat;
 use serde::Deserialize;
@@ -54,6 +55,10 @@ pub struct ServerConfig {
 
     #[serde(default)]
     pub metrics: Option<MetricsConfig>,
+
+    /// How much of each body the proxy holds for the WAF to inspect.
+    #[serde(flatten)]
+    pub body: BodySettings,
 
     #[serde(flatten)]
     pub waf: WafConfig,
@@ -126,7 +131,6 @@ logging: {format: text, access_log: /tmp/a.log}
 metrics: {listen: "0.0.0.0:9100"}
 detection_only: true
 max_request_body_buffer: 4096
-request_body_limit_action: reject
 log_payloads: true
 lists:
   - {name: admins, kind: ip, items: [{ip: 10.0.0.0/8}]}
@@ -154,8 +158,9 @@ rulesets:
         assert_eq!(metrics.listen, "0.0.0.0:9100");
 
         assert!(cfg.waf.detection_only);
-        assert_eq!(cfg.waf.max_request_body_buffer, 4096);
-        assert_eq!(cfg.waf.max_response_body_buffer, 1_048_576);
+        assert_eq!(cfg.body.max_request_body_buffer, 4096);
+        assert_eq!(cfg.body.max_response_body_buffer, 1_048_576);
+        assert!(!cfg.body.inspect_response_body);
         assert!(cfg.waf.log_payloads);
         assert_eq!(cfg.waf.lists.len(), 1);
         assert_eq!(cfg.waf.rulesets[0].rules[0].id, "r1");

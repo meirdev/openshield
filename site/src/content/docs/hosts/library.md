@@ -10,10 +10,13 @@ The proxy is one host of the engine, the `openshield-core` crate; your own progr
 This is a lifecycle sketch; `request_data`, chunks, and response metadata come from your host:
 
 ```rust
-use openshield_core::{config::WafConfig, Waf, Verdict, BodyVerdict, ResponseOutcome};
+use openshield_core::{config::WafConfig, BodySettings, Waf, Verdict, BodyVerdict, ResponseOutcome};
 
 let config = WafConfig::from_yaml(&std::fs::read_to_string("waf.yaml")?)?;
-let waf = std::sync::Arc::new(Waf::from_config(&config)?);
+let mut waf = Waf::from_config(&config)?;
+// Optional: how much of each body to hold (default 1 MiB each way, responses not inspected).
+waf.set_body_settings(BodySettings { max_request_body_buffer: 256 * 1024, ..Default::default() });
+let waf = std::sync::Arc::new(waf);
 
 // Per request:
 let mut tx = waf.transaction();
@@ -42,7 +45,7 @@ The core handles policy evaluation, while the host translates its verdicts into 
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Parsing and validating the configuration, compiling rules | Listening, TLS, connecting to the upstream                                                      |
 | Populating fields from plain request data                 | Turning its own request type into `RequestData`                                                 |
-| Evaluating phases, scores, rate limits, verdicts          | Sending block and challenge responses, holding or releasing bodies                              |
+| Evaluating phases, scores, rate limits, verdicts          | Sending block and challenge responses, holding or releasing bodies, choosing body limits        |
 | JWT validation                                            | The HTTP call that verifies a Turnstile token (`ChallengeManager::turnstile_request` builds it) |
 | Writing the audit log                                     | Writing the access log from `TransactionSummary`                                                |
 | Counting rate limits in memory                            | A shared store, by implementing `RateLimitStore`, where workers are processes                   |

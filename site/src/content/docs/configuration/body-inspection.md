@@ -7,24 +7,22 @@ sidebar:
 
 When a configuration contains active `request_body` rules, OpenShield holds request data until those rules can evaluate it. Without them, the proxy streams the body while retaining a capped copy for fields and audit logging. To hold and enforce rules on response bodies as well, enable `inspect_response_body` and add `response_body` rules.
 
-| Setting                      | Default           | Purpose                                     |
-| ---------------------------- | ----------------- | ------------------------------------------- |
-| `max_request_body_buffer`    | `1048576` (1 MiB) | Request bytes retained for inspection       |
-| `request_body_limit_action`  | `process_partial` | Request overflow handling                   |
-| `inspect_response_body`      | `false`           | Enable response-body capture and processing |
-| `max_response_body_buffer`   | `1048576` (1 MiB) | Response bytes retained for inspection      |
-| `response_body_limit_action` | `process_partial` | Response overflow handling                  |
+These are server keys: they bound the memory each request may use and how long the other side waits for a verdict. Rules never see the limits themselves, only whether a body was cut short. When embedding the [library](../../hosts/library/), pass them with `Waf::set_body_settings`.
+
+| Setting                    | Default           | Purpose                                     |
+| -------------------------- | ----------------- | ------------------------------------------- |
+| `max_request_body_buffer`  | `1048576` (1 MiB) | Request bytes retained for inspection       |
+| `inspect_response_body`    | `false`           | Enable response-body capture and processing |
+| `max_response_body_buffer` | `1048576` (1 MiB) | Response bytes retained for inspection      |
 
 ## Over the limit
 
-The default, `process_partial`, evaluates the part of the body retained in the buffer. If the rules allow it, OpenShield releases the held data and streams subsequent chunks without further inspection.
+When a body exceeds its buffer, the body phase evaluates the part that was retained, with `http.request.body.truncated` (or `http.response.body.truncated`) set to `true`. If the rules allow it, OpenShield releases the held data and streams the rest of the body without further inspection.
 
-With `reject`, an oversized request receives `413`. An oversized response instead has its body replaced with `response blocked`, because its status and headers have already been sent.
-
-**Current limitation:** `reject` checks overflow only on non-final chunks. If the final chunk first exceeds the limit, the truncated prefix is evaluated instead. To block truncation explicitly, put this before other terminal rules in a root ruleset:
+An oversized body is not blocked on its own. To refuse what the WAF could not fully inspect, block on the truncated field, before other terminal rules in a root ruleset:
 
 ```yaml
-- id: reject-truncated-request
+- id: block-truncated-request
   phase: request_body
   action: block
   expression: "http.request.body.truncated"
@@ -32,7 +30,7 @@ With `reject`, an oversized request receives `413`. An oversized response instea
     response: { status_code: 413, content: "request body too large" }
 ```
 
-Because this is a rule, an earlier terminal match can skip it, and detection-only mode disables its enforcement. For an upload limit that applies independently of WAF rules, enforce it in front of the proxy, for example at the load balancer.
+Because this is a rule, an earlier terminal match can skip it, and detection-only mode disables its enforcement. The same rule in `response_body` on `http.response.body.truncated` replaces the rest of an oversized response, since its status and headers have already been sent. For an upload limit that applies independently of WAF rules, enforce it in front of the proxy, for example at the load balancer.
 
 ## Body sizes and truncation
 

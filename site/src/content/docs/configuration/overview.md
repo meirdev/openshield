@@ -7,8 +7,8 @@ sidebar:
 
 OpenShield reads one YAML file, `config.yaml` or the file given with `-c`. Two groups of keys live in it:
 
-- **Server keys** belong to the host: where to listen, where the application is, TLS, worker threads, logs and metrics. See [proxy settings](../proxy/).
-- **WAF keys** describe what to inspect and how: body limits, the audit log, lists, GeoIP, challenges, token configurations and rulesets. They are the same in every host.
+- **Server keys** belong to the host: where to listen, where the application is, TLS, worker threads, how much of each body to hold for inspection, logs and metrics. See [proxy settings](../proxy/).
+- **WAF keys** describe what to inspect and how: the audit log, lists, GeoIP, challenges, token configurations and rulesets. They are the same in every host.
 
 ```yaml
 # Server
@@ -46,10 +46,10 @@ Before starting, run `openshield --test -c config.yaml` to validate and initiali
 
 ## Sections
 
-| Section                                               | Keys                                                                                                                                      |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| [Proxy](../proxy/)                                    | `listen`, `upstream`, `tls`, `workers`, `upstream_keepalive_pool`, `pid_file`, `upgrade_sock`, `metrics`                                  |
-| [Body inspection](../body-inspection/)                | `max_request_body_buffer`, `request_body_limit_action`, `inspect_response_body`, `max_response_body_buffer`, `response_body_limit_action` |
-| [Logging](../logging/)                                | `logging`, `audit_log`, `log_payloads`, `detection_only`                                                                                  |
-| [Rules](../../rules/rulesets/)                        | `rulesets`, `lists`                                                                                                                       |
-| [Protections](../../protections/geoip/) | `geoip`, `challenge`, `token_configurations`                                                                                              |
+| Section                                 | Keys                                                                                                     |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [Proxy](../proxy/)                      | `listen`, `upstream`, `tls`, `workers`, `upstream_keepalive_pool`, `pid_file`, `upgrade_sock`, `metrics` |
+| [Body inspection](../body-inspection/)  | `max_request_body_buffer`, `inspect_response_body`, `max_response_body_buffer`                           |
+| [Logging](../logging/)                  | `logging`, `audit_log`, `log_payloads`, `detection_only`                                                 |
+| [Rules](../../rules/rulesets/)          | `rulesets`, `lists`                                                                                      |
+| [Protections](../../protections/geoip/) | `geoip`, `challenge`, `token_configurations`                                                             |

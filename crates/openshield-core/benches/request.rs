@@ -19,7 +19,7 @@ use openshield_core::waf::jwt::JwtValidator;
 use openshield_core::waf::lists::Lists;
 use openshield_core::waf::ratelimit::{Limits, MemoryStore, RateLimitKey, RateLimitStore};
 use openshield_core::waf::{populate, scheme};
-use openshield_core::{ResponseOutcome, Waf};
+use openshield_core::{BodySettings, ResponseOutcome, Waf};
 use wirefilter_engine::{Bytes as WfBytes, TypedArray, TypedMap};
 
 const JWT_SECRET: &[u8] = b"openshield-demo-secret-change-me!";
@@ -106,7 +106,6 @@ fn config(opts: &Opts) -> String {
     let mut yaml = format!(
         r#"
 audit_log: {{path: /dev/null, format: {}}}
-inspect_response_body: {}
 lists:
   - name: blocked_ips
     kind: ip
@@ -119,7 +118,6 @@ lists:
     items: [{{asn: 16509}}, {{asn: 14061}}, {{asn: 24940}}, {{asn: 16276}}, {{asn: 63949}}]
 "#,
         if opts.text_audit { "text" } else { "json" },
-        opts.inspect_response_body,
         blocked
             .iter()
             .map(|ip| format!("{{ip: \"{ip}\"}}"))
@@ -150,7 +148,12 @@ token_configurations:
 
 fn waf(opts: &Opts) -> Arc<Waf> {
     let config = WafConfig::from_yaml(&config(opts)).expect("config");
-    Arc::new(Waf::from_config(&config).expect("waf"))
+    let mut waf = Waf::from_config(&config).expect("waf");
+    waf.set_body_settings(BodySettings {
+        inspect_response_body: opts.inspect_response_body,
+        ..BodySettings::default()
+    });
+    Arc::new(waf)
 }
 
 /// A browser-like request with the headers, cookies and arguments a typical
