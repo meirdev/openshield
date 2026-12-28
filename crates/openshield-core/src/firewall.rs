@@ -90,7 +90,7 @@ impl Waf {
             None => None,
         };
 
-        let scheme = scheme::build(&config.scores, &config.token_ids());
+        let scheme = scheme::build(&config.token_ids());
         info!("WAF scheme: {} fields", scheme.field_count());
 
         let engine = compiler::compile(config, &scheme, Some(RateLimitManager::with_store(store)))

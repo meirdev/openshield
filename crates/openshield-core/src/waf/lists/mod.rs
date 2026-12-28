@@ -75,7 +75,7 @@ mod tests {
     /// returns the filter result.
     fn eval(lists: &[ListConfig], ua: &str, expr: &str) -> bool {
         let (ip_lists, bytes_lists) = build_from_config(lists).unwrap();
-        let sch = scheme::build(&[], &[]);
+        let sch = scheme::build(&[]);
         let mut ctx = scheme::new_context(&sch);
         install(&mut ctx, &sch, &ip_lists, &bytes_lists);
         let field = sch.get_field("http.user_agent").unwrap();

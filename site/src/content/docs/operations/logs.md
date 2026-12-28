@@ -49,10 +49,10 @@ The WAF writes an audit record when at least one logging-enabled rule matches, c
     { "id": "traversal-args", "action": "score" },
     { "id": "block-suspicious", "action": "block" }
   ],
-  "waf_scores": { "suspicious": 10 },
+  "waf_score": 10,
   "waf_payloads": {
     "http.request.uri.args.values": ["../../etc/passwd"],
-    "score.suspicious": 10
+    "waf.score": 10
   },
   "request": {
     "client_ip": "127.0.0.1",
@@ -87,7 +87,7 @@ The text format puts a summary on one line and details below it, request lines m
 ```text
 2026-10-25T09:44:33.326Z [1ae4c898-…] block 127.0.0.1 127.0.0.1:8080 "GET /download?file=… HTTP/1.1" -> 403
   rules: traversal-args:score, block-suspicious:block
-  scores: suspicious=10
+  score: 10
   payload http.request.uri.args.values: ["../../etc/passwd"]
   > host: 127.0.0.1:8080
   > user-agent: curl/8.18.0

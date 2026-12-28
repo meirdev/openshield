@@ -1,4 +1,4 @@
-use wirefilter_engine::{ExecutionContext, Scheme, SchemeBuilder, Type};
+use wirefilter_engine::{ExecutionContext, LhsValue, Scheme, SchemeBuilder, Type};
 
 use super::functions;
 use super::lists::{BytesListDefinition, IpListDefinition};
@@ -48,8 +48,11 @@ pub const JWT_STRING_CLAIMS: [&str; 4] = ["aud", "iss", "jti", "sub"];
 /// JWT timestamp claims exposed as `http.request.jwt.claims.{name}.sec`.
 pub const JWT_TIME_CLAIMS: [&str; 2] = ["iat", "nbf"];
 
+/// The request's anomaly score, raised and lowered by `score` rules.
+pub const SCORE_FIELD: &str = "waf.score";
+
 /// `token_ids` are the configured token configuration IDs.
-pub fn build(score_names: &[String], token_ids: &[String]) -> Scheme {
+pub fn build(token_ids: &[String]) -> Scheme {
     let mut b = SchemeBuilder::new();
 
     // constants
@@ -152,9 +155,8 @@ pub fn build(score_names: &[String], token_ids: &[String]) -> Scheme {
 
     opt!(b, "ssl", Bool);
 
-    for name in score_names {
-        opt!(b, &format!("score.{name}"), Int);
-    }
+    // Accumulated by `score` rules; zero at the start of each request.
+    opt!(b, SCORE_FIELD, Int);
 
     // functions
     functions::register_all(&mut b, token_ids);
@@ -172,6 +174,8 @@ pub fn new_context(scheme: &Scheme) -> ExecutionContext<'static> {
         let field = scheme.get_field(name).unwrap();
         ctx.set_field_value(field, value).unwrap();
     }
+    ctx.set_field_value_from_name(SCORE_FIELD, LhsValue::Int(0))
+        .unwrap();
     ctx
 }
 
@@ -180,7 +184,7 @@ mod tests {
     use super::{build, new_context};
 
     fn eval(expr: &str) -> bool {
-        let scheme = build(&[], &[]);
+        let scheme = build(&[]);
         let filter = scheme.parse(expr).expect("should parse").compile();
         filter
             .execute(&new_context(&scheme))
@@ -200,22 +204,13 @@ mod tests {
 
     #[test]
     fn unknown_field_is_rejected() {
-        let scheme = build(&[], &[]);
+        let scheme = build(&[]);
         assert!(scheme.get_field("does.not.exist").is_err());
     }
 
     #[test]
-    fn score_fields_use_score_prefix() {
-        let scheme = build(&["sqli".to_string(), "xss".to_string()], &[]);
-        assert!(scheme.get_field("score.sqli").is_ok());
-        assert!(scheme.get_field("score.xss").is_ok());
-        // Scores not declared in config are not registered.
-        assert!(scheme.get_field("score.undeclared").is_err());
-    }
-
-    #[test]
-    fn no_score_fields_without_config() {
-        let scheme = build(&[], &[]);
-        assert!(scheme.get_field("score.sqli").is_err());
+    fn waf_score_starts_at_zero() {
+        assert!(eval("waf.score == 0"));
+        assert!(build(&[]).get_field("score.sqli").is_err());
     }
 }

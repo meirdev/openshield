@@ -288,7 +288,7 @@ mod tests {
     fn build(yaml: &str) -> Result<(Scheme, JwtValidator), String> {
         let configs = token_configs(yaml);
         let ids: Vec<String> = configs.iter().map(|c| c.id.clone()).collect();
-        let scheme = crate::waf::scheme::build(&[], &ids);
+        let scheme = crate::waf::scheme::build(&ids);
         let validator = JwtValidator::new(&configs, &scheme).map_err(|e| e.to_string())?;
         Ok((scheme, validator))
     }

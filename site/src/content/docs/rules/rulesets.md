@@ -26,7 +26,7 @@ rulesets:
 | `action`                        | Required          | What to do on a match; see [Actions](../actions/)                                       |
 | `expression`                    | Required          | A [Wirefilter expression](../expressions/)                                              |
 | `phase`                         | `request_headers` | When the rule runs; see [Phases](../phases/)                                            |
-| `action_parameters`             | Omitted           | Details for the action: the block response, scores to add, the ruleset to execute       |
+| `action_parameters`             | Omitted           | Details for the action: the block response, the score increment, the ruleset to execute       |
 | `ratelimit`                     | Omitted           | Count matches per key and act only past a limit; see [Rate limiting](../rate-limiting/) |
 | `logging.enabled`               | `true`            | Record matches in the audit log                                                         |
 | `enabled`                       | `true`            | `false` skips the rule                                                                  |
@@ -104,4 +104,4 @@ action_parameters:
 
 Rule overrides beat category overrides, which beat the top-level `action` and `enabled`; each level changes only what it sets. When several categories match a rule, the later entry wins.
 
-Overrides are validated: a rule ID or category must exist in the ruleset, overriding to `score` requires the rule to have score parameters, overriding to `challenge` requires a `challenge` block, and `execute` is not allowed as an override action.
+Overrides are validated: a rule ID or category must exist in the ruleset, overriding to `score` requires the rule to have an `increment`, overriding to `challenge` requires a `challenge` block, and `execute` is not allowed as an override action.

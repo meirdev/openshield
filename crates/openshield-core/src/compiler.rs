@@ -167,17 +167,12 @@ fn convert_action(
         config::Action::Allow => Action::Allow,
         config::Action::Log => Action::Log,
         config::Action::Score => {
-            let scores = rule
+            let increment = rule
                 .action_parameters
                 .as_ref()
-                .map(|p| {
-                    p.scores
-                        .iter()
-                        .map(|s| (s.name.clone(), s.increment))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Action::Score { scores }
+                .and_then(|p| p.increment)
+                .ok_or_else(|| format!("rule '{}' has action 'score' but no increment", rule.id))?;
+            Action::Score { increment }
         }
         config::Action::Challenge => Action::Challenge,
         config::Action::Execute => {
@@ -192,7 +187,7 @@ mod tests {
 
     fn load(yaml: &str) -> Result<Engine, Box<dyn std::error::Error>> {
         let cfg: config::WafConfig = serde_yaml::from_str(yaml)?;
-        let scheme = crate::waf::scheme::build(&cfg.scores, &cfg.token_ids());
+        let scheme = crate::waf::scheme::build(&cfg.token_ids());
         compile(&cfg, &scheme, None)
     }
 
@@ -346,7 +341,7 @@ rulesets:
 "#
         ))
         .unwrap();
-        let scheme = crate::waf::scheme::build(&cfg.scores, &cfg.token_ids());
+        let scheme = crate::waf::scheme::build(&cfg.token_ids());
         let engine = compile(&cfg, &scheme, None).unwrap();
 
         // The constant is not a payload field.
@@ -358,8 +353,8 @@ rulesets:
         ctx.set_field_value(path, "/a1").unwrap();
         let action = engine.evaluate(
             &Phase::RequestHeaders,
-            &ctx,
-            &mut Default::default(),
+            &mut ctx,
+            &mut 0,
             &mut Vec::new(),
             &mut Default::default(),
         );
@@ -399,7 +394,7 @@ rulesets:
         expression: 'http.request.uri.path == "/admin" and not any(http.request.jwt.claims.aud["api"][*] == "admin")'
 "#,
         );
-        let scheme = crate::waf::scheme::build(&cfg.scores, &cfg.token_ids());
+        let scheme = crate::waf::scheme::build(&cfg.token_ids());
         let engine = compile(&cfg, &scheme, None).unwrap();
         let jwt = JwtValidator::new(&cfg.token_configurations, &scheme).unwrap();
 
@@ -416,8 +411,8 @@ rulesets:
             populate::jwt_fields(&mut ctx, &scheme, &outcomes);
             match engine.evaluate(
                 &Phase::RequestHeaders,
-                &ctx,
-                &mut Default::default(),
+                &mut ctx,
+                &mut 0,
                 &mut Vec::new(),
                 &mut Default::default(),
             ) {
@@ -447,7 +442,7 @@ rulesets:
             "      - id: typo\n        action: block\n        expression: 'not \
              is_jwt_valid(\"apii\")'\n",
         );
-        let scheme = crate::waf::scheme::build(&cfg.scores, &cfg.token_ids());
+        let scheme = crate::waf::scheme::build(&cfg.token_ids());
         let err = match compile(&cfg, &scheme, None) {
             Ok(_) => panic!("expected parse error"),
             Err(e) => e.to_string(),

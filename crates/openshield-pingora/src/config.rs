@@ -128,7 +128,6 @@ detection_only: true
 max_request_body_buffer: 4096
 request_body_limit_action: reject
 log_payloads: true
-scores: [sqli]
 lists:
   - {name: admins, kind: ip, items: ["10.0.0.0/8"]}
 rulesets:
@@ -158,7 +157,6 @@ rulesets:
         assert_eq!(cfg.waf.max_request_body_buffer, 4096);
         assert_eq!(cfg.waf.max_response_body_buffer, 1_048_576);
         assert!(cfg.waf.log_payloads);
-        assert_eq!(cfg.waf.scores, vec!["sqli"]);
         assert_eq!(cfg.waf.lists.len(), 1);
         assert_eq!(cfg.waf.rulesets[0].rules[0].id, "r1");
     }

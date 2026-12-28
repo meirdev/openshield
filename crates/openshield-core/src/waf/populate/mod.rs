@@ -113,7 +113,7 @@ pub(crate) mod test_support {
     use crate::waf::data::RequestData;
 
     pub fn scheme() -> Scheme {
-        crate::waf::scheme::build(&[], &[])
+        crate::waf::scheme::build(&[])
     }
 
     /// A fresh context for populating fields. The scheme is cloned internally,

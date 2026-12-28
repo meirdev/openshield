@@ -185,7 +185,7 @@ pub(crate) mod test_support {
 
     /// Build the production scheme (all fields + functions registered).
     pub fn scheme() -> Scheme {
-        crate::waf::scheme::build(&[], &[])
+        crate::waf::scheme::build(&[])
     }
 
     /// Parse and evaluate a boolean `expr` after setting a single `Bytes`

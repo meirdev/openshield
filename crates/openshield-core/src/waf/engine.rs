@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use log::{debug, info, warn};
-use wirefilter_engine::{ExecutionContext, Filter, LhsValue, Scheme};
+use wirefilter_engine::{ExecutionContext, Filter, LhsValue};
 
 use super::payload;
 use super::ratelimit::{RateLimitKey, RateLimitManager};
+use super::scheme::SCORE_FIELD;
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -16,7 +17,7 @@ pub enum Action {
     Allow,
     Log,
     Score {
-        scores: Vec<(String, i64)>,
+        increment: i64,
     },
     Challenge,
 }
@@ -98,8 +99,8 @@ impl Engine {
     pub fn evaluate(
         &self,
         phase: &Phase,
-        ctx: &ExecutionContext<'_>,
-        scores: &mut HashMap<String, i64>,
+        ctx: &mut ExecutionContext<'_>,
+        score: &mut i64,
         matched_rules: &mut Vec<(String, String)>, // (rule_id, action)
         payloads: &mut serde_json::Map<String, serde_json::Value>,
     ) -> RuleAction {
@@ -165,12 +166,14 @@ impl Engine {
                         matched_rules.push((rule.id.clone(), "log".into()));
                     }
                 }
-                Action::Score { scores: score_list } => {
-                    for (name, increment) in score_list {
-                        let counter = scores.entry(name.clone()).or_insert(0);
-                        *counter += increment;
-                        debug!("SCORE '{}' += {} (now {})", name, increment, counter);
-                    }
+                Action::Score { increment } => {
+                    *score = score.saturating_add(*increment);
+                    debug!(
+                        "SCORE by rule '{}': {:+} (now {})",
+                        rule.id, increment, score
+                    );
+                    // Later rules, in this phase too, see the new value.
+                    let _ = ctx.set_field_value_from_name(SCORE_FIELD, LhsValue::Int(*score));
                     if rule.logging {
                         matched_rules.push((rule.id.clone(), "score".into()));
                     }
@@ -230,25 +233,8 @@ fn build_ratelimit_key(rule: &CompiledRule, ctx: &ExecutionContext<'_>) -> RateL
     key
 }
 
-pub fn sync_scores(
-    ctx: &mut ExecutionContext<'static>,
-    scheme: &Scheme,
-    scores: &HashMap<String, i64>,
-) {
-    let mut field_name = String::with_capacity(32);
-    for (name, value) in scores {
-        field_name.clear();
-        field_name.push_str("score.");
-        field_name.push_str(name);
-        if let Ok(field) = scheme.get_field(&field_name) {
-            let _ = ctx.set_field_value(field, LhsValue::Int(*value));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use serde_json::{Map, Value};
     use wirefilter_engine::{LhsValue, Scheme};
@@ -261,7 +247,7 @@ mod tests {
     const MATCH: &str = r#"http.host == "evil.com""#;
 
     fn scheme() -> Scheme {
-        crate::waf::scheme::build(&["sqli".to_string()], &[])
+        crate::waf::scheme::build(&[])
     }
 
     fn compile_rule(
@@ -289,7 +275,7 @@ mod tests {
 
     struct Outcome {
         action: RuleAction,
-        scores: HashMap<String, i64>,
+        score: i64,
         matched: Vec<(String, String)>,
         payloads: Map<String, Value>,
     }
@@ -307,13 +293,13 @@ mod tests {
             ctx.set_field_value(f, LhsValue::Bytes(val.to_vec().into()))
                 .expect("set field value");
         }
-        let mut scores = HashMap::new();
+        let mut score = 0;
         let mut matched = Vec::new();
         let mut payloads = Map::new();
-        let action = engine.evaluate(&phase, &ctx, &mut scores, &mut matched, &mut payloads);
+        let action = engine.evaluate(&phase, &mut ctx, &mut score, &mut matched, &mut payloads);
         Outcome {
             action,
-            scores,
+            score,
             matched,
             payloads,
         }
@@ -412,16 +398,14 @@ mod tests {
             &scheme,
             "score-rule",
             Phase::RequestHeaders,
-            Action::Score {
-                scores: vec![("sqli".to_string(), 10)],
-            },
+            Action::Score { increment: 10 },
             MATCH,
             true,
             None,
         );
         let engine = Engine::new(vec![rule], RateLimitManager::new(), false);
         let out = evaluate_once(&engine, &scheme, Phase::RequestHeaders, &evil_host());
-        assert_eq!(out.scores.get("sqli"), Some(&10));
+        assert_eq!(out.score, 10);
         assert_eq!(
             out.matched,
             vec![("score-rule".to_string(), "score".to_string())]
@@ -454,17 +438,53 @@ mod tests {
             &scheme,
             "quiet-score",
             Phase::RequestHeaders,
-            Action::Score {
-                scores: vec![("sqli".to_string(), 10)],
-            },
+            Action::Score { increment: 10 },
             MATCH,
             false,
             None,
         );
         let engine = Engine::new(vec![rule], RateLimitManager::new(), false);
         let out = evaluate_once(&engine, &scheme, Phase::RequestHeaders, &evil_host());
-        assert_eq!(out.scores.get("sqli"), Some(&10), "score still applies");
+        assert_eq!(out.score, 10, "score still applies");
         assert!(out.matched.is_empty(), "disabled logging must not record");
+    }
+
+    #[test]
+    fn score_is_visible_to_later_rules_in_the_same_phase() {
+        let scheme = scheme();
+        let score = |id: &str, increment| {
+            let action = Action::Score { increment };
+            compile_rule(
+                &scheme,
+                id,
+                Phase::RequestHeaders,
+                action,
+                MATCH,
+                true,
+                None,
+            )
+        };
+        let block = |id: &str, expr: &str| {
+            let action = Action::Block {
+                status_code: 403,
+                content_type: None,
+                content: None,
+            };
+            compile_rule(&scheme, id, Phase::RequestHeaders, action, expr, true, None)
+        };
+        let rules = vec![
+            block("too-early", "waf.score != 0"),
+            score("up", 15),
+            score("down", -5),
+            block("threshold", "waf.score >= 10"),
+        ];
+        let engine = Engine::new(rules, RateLimitManager::new(), false);
+        let out = evaluate_once(&engine, &scheme, Phase::RequestHeaders, &evil_host());
+        assert_eq!(out.score, 10);
+        match out.action {
+            RuleAction::Block { rule_id, .. } => assert_eq!(rule_id, "threshold"),
+            _ => panic!("expected block by 'threshold'"),
+        }
     }
 
     #[test]

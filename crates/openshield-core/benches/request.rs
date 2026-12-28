@@ -34,19 +34,19 @@ rulesets:
       - id: sqli-args
         action: score
         expression: 'any(url_decode(http.request.uri.args.values[*])[*] matches r"(?i)\x27\s*or\s*\x27|union\s+select")'
-        action_parameters: {scores: [{name: sqli, increment: 10}]}
+        action_parameters: {increment: 10}
       - id: xss-args
         action: score
         expression: 'any(url_decode(http.request.uri.args.values[*])[*] matches r"(?i)<script|javascript:|\bon\w+\s*=")'
-        action_parameters: {scores: [{name: xss, increment: 10}]}
+        action_parameters: {increment: 10}
       - id: sqli-cookies
         action: score
         expression: 'any(url_decode(http.request.cookies.values[*])[*] matches r"(?i)\x27\s*or\s*\x27|union\s+select")'
-        action_parameters: {scores: [{name: sqli, increment: 5}]}
+        action_parameters: {increment: 5}
       - id: sqli-ua
         action: score
         expression: 'http.user_agent matches r"(?i)union\s+select"'
-        action_parameters: {scores: [{name: sqli, increment: 3}]}
+        action_parameters: {increment: 3}
   - name: main
     kind: root
     rules:
@@ -80,7 +80,7 @@ const BODY_RULE: &str = r#"
       - id: block-injection
         phase: request_body
         action: block
-        expression: "score.sqli >= 10 or score.xss >= 10"
+        expression: "waf.score >= 10"
 "#;
 
 const LOG_EVERY_REQUEST: &str = r#"
@@ -106,7 +106,6 @@ fn config(opts: &Opts) -> String {
         r#"
 audit_log: {{path: /dev/null, format: {}}}
 inspect_response_body: {}
-scores: [sqli, xss]
 lists:
   - name: blocked_ips
     kind: ip
@@ -601,7 +600,7 @@ fn current_cookies(header: &str) -> Vec<(String, String)> {
 }
 
 fn populate_fields(c: &mut Criterion) {
-    let sch = scheme::build(&["sqli".into(), "xss".into()], &[]);
+    let sch = scheme::build(&[]);
     let (ip_lists, bytes_lists) = lists::build_from_config(&[]).unwrap();
     let req = benign();
     let cookie_header = populate::get_header(&req.headers, "cookie").unwrap();
@@ -654,7 +653,7 @@ fn populate_fields(c: &mut Criterion) {
 /// Individual expressions on a populated context: the cost of a rule.
 fn expressions(c: &mut Criterion) {
     let config = WafConfig::from_yaml(&config(&Opts::default())).unwrap();
-    let sch = scheme::build(&config.scores, &[]);
+    let sch = scheme::build(&[]);
     let (ip_lists, bytes_lists) = lists::build_from_config(&config.lists).unwrap();
     let mut ctx = scheme::new_context(&sch);
     lists::install(&mut ctx, &sch, &ip_lists, &bytes_lists);
@@ -733,7 +732,7 @@ fn jwt(c: &mut Criterion) {
         ..Opts::default()
     }))
     .unwrap();
-    let sch = scheme::build(&config.scores, &["api".into()]);
+    let sch = scheme::build(&["api".into()]);
     let jwt = JwtValidator::new(&config.token_configurations, &sch).unwrap();
     let valid = format!("Bearer {}", valid_token());
     let cases = [
