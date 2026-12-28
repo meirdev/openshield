@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-The proxy and the nginx module are two hosts of the same engine, the `openshield-core` crate. A host builds a `Waf` from the configuration, starts a `Transaction` per request, feeds it the request phase by phase, and acts on the verdicts.
+The proxy is one host of the engine, the `openshield-core` crate; your own program can be another. A host builds a `Waf` from the configuration, starts a `Transaction` per request, feeds it the request phase by phase, and acts on the verdicts.
 
 This is a lifecycle sketch; `request_data`, chunks, and response metadata come from your host:
 
@@ -47,4 +47,4 @@ The core handles policy evaluation, while the host translates its verdicts into 
 | Writing the audit log                                     | Writing the access log from `TransactionSummary`                                                |
 | Counting rate limits in memory                            | A shared store, by implementing `RateLimitStore`, where workers are processes                   |
 
-The core has no dependency on an async runtime or on networking, which is what lets it run inside nginx workers.
+The core has no dependency on an async runtime or on networking, so it can be embedded in any host.

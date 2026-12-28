@@ -48,9 +48,9 @@ impl std::fmt::Display for RateLimitKey {
     }
 }
 
-/// Where request counts live. [`MemoryStore`] serves one process; a
-/// deployment whose workers are separate processes, such as an nginx module,
-/// provides a store backed by memory they share. Counting and deciding are
+/// Where request counts live. [`MemoryStore`] serves one process; a host
+/// whose workers are separate processes provides a store backed by memory
+/// they share. Counting and deciding are
 /// one call so the store can make them atomic.
 pub trait RateLimitStore: Send + Sync {
     /// Count one request for `key` under `rule` and report whether the

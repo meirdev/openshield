@@ -36,8 +36,6 @@ The `waf_action` field records the most recent terminal decision as `pass`, `all
 2026-10-25T09:44:33.326Z [1ae4c898-…] 127.0.0.1 GET /download?file=… -> 403 0.412ms waf=block
 ```
 
-Under nginx there is no separate access log: the same values are nginx [variables](../../hosts/nginx-module/#variables) for `log_format`.
-
 ## Audit log
 
 The WAF writes an audit record when at least one logging-enabled rule matches, collecting the request's matches and supporting data into a single entry:

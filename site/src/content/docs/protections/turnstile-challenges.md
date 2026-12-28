@@ -43,7 +43,7 @@ A challenge match ends header-rule evaluation even when the client has a valid c
 3. The page submits the Turnstile token to `challenge_path`.
 4. OpenShield asks Cloudflare. On success it sets the cookie and redirects to the original URL; on failure it serves the page again.
 
-In the proxy, the call to Cloudflare has a five-second timeout and a failure counts as not verified. The [nginx module](../../hosts/nginx-module/#challenges) makes the same call through an internal location.
+In the proxy, the call to Cloudflare has a five-second timeout and a failure counts as not verified.
 
 ## Custom page
 

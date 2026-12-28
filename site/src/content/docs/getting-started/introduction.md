@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-OpenShield is a web application firewall written in Rust that inspects HTTP traffic using rules you write in [Wirefilter](https://github.com/cloudflare/wirefilter). You can run the same engine as a [Pingora proxy](../../hosts/pingora-proxy/), an [nginx module](../../hosts/nginx-module/), or a [Rust library](../../hosts/library/).
+OpenShield is a web application firewall written in Rust that inspects HTTP traffic using rules you write in [Wirefilter](https://github.com/cloudflare/wirefilter). You can run the same engine as a [Pingora proxy](../../hosts/pingora-proxy/) or embed it as a [Rust library](../../hosts/library/).
 
 Because no attack-blocking policy is enabled by default, you choose what to inspect and how to respond. [Installation](../installation/) and [Your first configuration](../first-configuration/) take you from a binary to a working blocking rule.
 
@@ -53,7 +53,6 @@ The phase also determines what a rule can do. Request phases can block or allow 
 | Host                                                 | What you get                                                                                                |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | [The `openshield` proxy](../../hosts/pingora-proxy/) | A standalone reverse proxy on Pingora: TLS, keep-alive pools, graceful process reloads, Prometheus metrics. |
-| [The nginx module](../../hosts/nginx-module/)        | The same WAF inside nginx, switched on per location, with shared-memory rate limits across workers.         |
 | [The library](../../hosts/library/)                  | `openshield-core`, the engine itself, for embedding in another Rust server.                                 |
 
-The WAF settings are shared across all three hosts, while each host supplies its own listener, TLS, upstream, and access-log configuration.
+The WAF settings are the same in both, while each host supplies its own listener, TLS, upstream, and access-log configuration.

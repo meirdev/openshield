@@ -30,10 +30,6 @@ cargo build --release --locked
 
 The build produces `target/release/openshield`, whose runtime dependencies depend on the target you chose. When deploying it, also provide any TLS files, databases, or challenge pages named in its configuration.
 
-## The nginx module
-
-The nginx module is built against the nginx it will load into, so it is not part of the release. See [nginx module](../../hosts/nginx-module/#building).
-
 ## Command line
 
 ```text
