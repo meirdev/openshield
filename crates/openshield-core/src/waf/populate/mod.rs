@@ -92,6 +92,35 @@ pub fn get_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a
         .map(|(_, v)| v.as_str())
 }
 
+/// The body size the client declared in `Content-Length`. `None` when the
+/// header is absent or invalid, when repeated values disagree, or when
+/// `Transfer-Encoding` is present, since that takes precedence over it.
+pub fn declared_body_size(headers: &[(String, String)]) -> Option<u64> {
+    if get_header(headers, "transfer-encoding").is_some() {
+        return None;
+    }
+    let mut size = None;
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        // A repeated header, or a list in one, is valid only if every value
+        // is the same.
+        for item in value.split(',') {
+            let item = item.trim();
+            if item.is_empty() || !item.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n = item.parse::<u64>().ok()?;
+            if size.is_some_and(|s| s != n) {
+                return None;
+            }
+            size = Some(n);
+        }
+    }
+    size
+}
+
 pub(crate) fn dedup(items: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::with_capacity(items.len());
     items

@@ -7,7 +7,7 @@ pub fn body_fields(
     ctx: &mut ExecutionContext<'static>,
     scheme: &Scheme,
     body: &[u8],
-    total_size: usize,
+    total_size: u64,
     truncated: bool,
     content_type: Option<&str>,
 ) {
@@ -100,7 +100,14 @@ mod tests {
     ) -> (Scheme, ExecutionContext<'static>) {
         let scheme = scheme();
         let mut ctx = context(&scheme);
-        body_fields(&mut ctx, &scheme, body, body.len(), false, content_type);
+        body_fields(
+            &mut ctx,
+            &scheme,
+            body,
+            body.len() as u64,
+            false,
+            content_type,
+        );
         (scheme, ctx)
     }
 
