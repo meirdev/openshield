@@ -53,17 +53,16 @@ pub trait AuditSink: Send + Sync {
     fn write(&self, entry: &AuditLogEntry);
 }
 
+/// The sinks audit entries go to. Empty until the host adds one, for
+/// example a [`FileSink`] opened from an [`AuditLogConfig`].
+#[derive(Default)]
 pub struct AuditLog {
     sinks: Vec<Box<dyn AuditSink>>,
 }
 
 impl AuditLog {
-    /// An audit log writing to the configured file.
-    pub fn new(config: &AuditLogConfig) -> std::io::Result<Self> {
-        let sink = FileSink::open(&config.path, config.format.formatter())?;
-        Ok(Self {
-            sinks: vec![Box::new(sink)],
-        })
+    pub fn is_empty(&self) -> bool {
+        self.sinks.is_empty()
     }
 
     pub fn add_sink(&mut self, sink: Box<dyn AuditSink>) {

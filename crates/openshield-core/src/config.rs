@@ -34,9 +34,6 @@ pub struct WafConfig {
     pub token_configurations: Vec<TokenConfig>,
 
     #[serde(default)]
-    pub audit_log: crate::logging::AuditLogConfig,
-
-    #[serde(default)]
     pub rulesets: Vec<RulesetConfig>,
 }
 

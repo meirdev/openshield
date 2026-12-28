@@ -13,6 +13,7 @@ use config::ServerConfig;
 use log::{error, info};
 use openshield_core::Waf;
 use openshield_core::geoip::GeoIp;
+use openshield_core::logging::FileSink;
 use pingora::prelude::*;
 use pingora::proxy::http_proxy_service;
 use pingora::server::configuration::Opt as PingoraOpt;
@@ -78,6 +79,24 @@ fn main() {
         }
     };
     waf.set_body_settings(config.body.clone());
+    match FileSink::from_config(&config.audit_log) {
+        Ok(sink) => {
+            info!(
+                "Audit log: {} ({:?})",
+                config.audit_log.path.display(),
+                config.audit_log.format
+            );
+            waf.add_audit_sink(Box::new(sink));
+        }
+        Err(e) => {
+            error!(
+                "Failed to open audit log {}: {}",
+                config.audit_log.path.display(),
+                e
+            );
+            std::process::exit(1);
+        }
+    }
     if let Some(geo) = &config.geoip {
         match GeoIp::open(&geo.city_mmdb, &geo.asn_mmdb) {
             Ok(geoip) => {

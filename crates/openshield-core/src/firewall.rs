@@ -64,6 +64,8 @@ pub struct Waf {
 }
 
 impl Waf {
+    /// Send audit entries to `sink` as well. With none, no audit entries
+    /// are built.
     pub fn add_audit_sink(&mut self, sink: Box<dyn AuditSink>) {
         self.audit_log.add_sink(sink);
     }
@@ -117,18 +119,6 @@ impl Waf {
             ChallengeManager::new(cfg)
         });
 
-        let audit_log = AuditLog::new(&config.audit_log).map_err(|e| {
-            format!(
-                "failed to open audit log {}: {e}",
-                config.audit_log.path.display()
-            )
-        })?;
-        info!(
-            "Audit log: {} ({:?})",
-            config.audit_log.path.display(),
-            config.audit_log.format
-        );
-
         if config.detection_only {
             info!("Detection-only mode: rules evaluate but no requests will be blocked");
         }
@@ -143,7 +133,7 @@ impl Waf {
             lists,
             geoip: None,
             challenge,
-            audit_log,
+            audit_log: AuditLog::default(),
             detection_only: config.detection_only,
             body: BodySettings::default(),
             has_request_body_rules,

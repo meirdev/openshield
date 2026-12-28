@@ -8,12 +8,14 @@ use std::collections::{HashMap, HashSet};
 use std::hint::black_box;
 use std::io::Write;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use openshield_core::config::WafConfig;
+use openshield_core::logging::{FileSink, LogFormat};
 use openshield_core::waf::data::{RequestData, ResponseData};
 use openshield_core::waf::jwt::JwtValidator;
 use openshield_core::waf::lists::Lists;
@@ -105,7 +107,6 @@ fn config(opts: &Opts) -> String {
     let blocked = opts.blocked_ips.as_deref().unwrap_or(&default_blocked);
     let mut yaml = format!(
         r#"
-audit_log: {{path: /dev/null, format: {}}}
 lists:
   - name: blocked_ips
     kind: ip
@@ -117,7 +118,6 @@ lists:
     kind: asn
     items: [{{asn: 16509}}, {{asn: 14061}}, {{asn: 24940}}, {{asn: 16276}}, {{asn: 63949}}]
 "#,
-        if opts.text_audit { "text" } else { "json" },
         blocked
             .iter()
             .map(|ip| format!("{{ip: \"{ip}\"}}"))
@@ -153,6 +153,13 @@ fn waf(opts: &Opts) -> Arc<Waf> {
         inspect_response_body: opts.inspect_response_body,
         ..BodySettings::default()
     });
+    let format = if opts.text_audit {
+        LogFormat::Text
+    } else {
+        LogFormat::Json
+    };
+    let audit = FileSink::open(Path::new("/dev/null"), format.formatter()).expect("audit log");
+    waf.add_audit_sink(Box::new(audit));
     Arc::new(waf)
 }
 

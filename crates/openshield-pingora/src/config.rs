@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use openshield_core::BodySettings;
 use openshield_core::config::WafConfig;
-use openshield_core::logging::LogFormat;
+use openshield_core::logging::{AuditLogConfig, LogFormat};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +55,10 @@ pub struct ServerConfig {
 
     #[serde(default)]
     pub metrics: Option<MetricsConfig>,
+
+    /// Where the WAF's audit records are written.
+    #[serde(default)]
+    pub audit_log: AuditLogConfig,
 
     #[serde(default)]
     pub geoip: Option<GeoIpConfig>,
@@ -162,7 +166,7 @@ rulesets:
         assert_eq!(cfg.logging.format, LogFormat::Text);
         assert_eq!(cfg.logging.access_log, PathBuf::from("/tmp/a.log"));
         assert_eq!(cfg.logging.level, "info");
-        assert_eq!(cfg.waf.audit_log.path, PathBuf::from("/dev/stderr"));
+        assert_eq!(cfg.audit_log.path, PathBuf::from("/dev/stderr"));
         let metrics = cfg.metrics.unwrap();
         assert!(metrics.enabled);
         assert_eq!(metrics.listen, "0.0.0.0:9100");
