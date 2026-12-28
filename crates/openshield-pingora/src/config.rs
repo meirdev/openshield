@@ -55,7 +55,7 @@ pub struct ServerConfig {
 
     #[serde(default)]
     pub metrics: Option<MetricsConfig>,
-.
+
     #[serde(default)]
     pub geoip: Option<GeoIpConfig>,
 
