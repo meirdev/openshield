@@ -96,21 +96,33 @@ pub struct GeoIpConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListConfig {
     pub name: String,
-    pub kind: ListKind,
-    #[serde(default)]
-    pub items: Vec<String>,
+    #[serde(flatten)]
+    pub items: ListItems,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ListKind {
-    /// IP addresses and CIDRs.
-    Ip,
-    /// Whole-value string match.
-    #[serde(alias = "bytes")]
-    String,
-    /// Any item anywhere in the value, ASCII case-insensitive.
-    Substring,
+/// A list's `kind` and its `items`, whose shape depends on the kind.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", content = "items", rename_all = "snake_case")]
+pub enum ListItems {
+    Ip(Vec<IpListItem>),
+    Asn(Vec<AsnListItem>),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IpListItem {
+    /// An address or a CIDR.
+    pub ip: String,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AsnListItem {
+    pub asn: u32,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -596,25 +608,46 @@ token_configurations:
     #[test]
     fn lists_need_a_known_kind_and_unique_names() {
         let cfg = parse(
-            "lists:\n  - {name: a, kind: ip, items: [10.0.0.0/8]}\n  - \
-             {name: b, kind: bytes}\n  - {name: c, kind: substring, items: [sqlmap]}\n",
+            "lists:\n  - {name: a, kind: ip, items: [{ip: 10.0.0.0/8, comment: lan}]}\n  - \
+             {name: b, kind: asn, items: [{asn: 64496}]}\n",
         )
         .unwrap();
-        assert_eq!(cfg.lists[0].kind, ListKind::Ip);
-        assert_eq!(cfg.lists[1].kind, ListKind::String, "bytes is an alias");
-        assert_eq!(cfg.lists[2].kind, ListKind::Substring);
+        match &cfg.lists[0].items {
+            ListItems::Ip(items) => {
+                assert_eq!(items[0].ip, "10.0.0.0/8");
+                assert_eq!(items[0].comment.as_deref(), Some("lan"));
+            }
+            other => panic!("expected an ip list, got {other:?}"),
+        }
+        match &cfg.lists[1].items {
+            ListItems::Asn(items) => assert_eq!(items[0].asn, 64496),
+            other => panic!("expected an asn list, got {other:?}"),
+        }
 
-        let err = parse("lists:\n  - {name: a, kind: subtring}\n").unwrap_err();
+        let err = parse("lists:\n  - {name: a, kind: string, items: []}\n").unwrap_err();
         assert!(
-            err.to_string().contains("unknown variant `subtring`"),
+            err.to_string().contains("unknown variant `string`"),
             "{err}"
         );
 
-        let err = parse("lists:\n  - {name: a}\n").unwrap_err();
+        let err = parse("lists:\n  - {name: a, items: []}\n").unwrap_err();
         assert!(err.to_string().contains("missing field `kind`"), "{err}");
 
-        let err =
-            parse("lists:\n  - {name: a, kind: ip}\n  - {name: a, kind: string}\n").unwrap_err();
+        // Items must have the kind's shape.
+        let err = parse("lists:\n  - {name: a, kind: ip, items: [10.0.0.0/8]}\n").unwrap_err();
+        assert!(
+            err.to_string().contains("expected struct IpListItem"),
+            "{err}"
+        );
+        let err = parse("lists:\n  - {name: a, kind: ip, items: [{asn: 1}]}\n").unwrap_err();
+        assert!(err.to_string().contains("unknown field `asn`"), "{err}");
+        let err = parse("lists:\n  - {name: a, kind: asn, items: [{asn: -1}]}\n").unwrap_err();
+        assert!(err.to_string().contains("-1"), "{err}");
+
+        let err = parse(
+            "lists:\n  - {name: a, kind: ip, items: []}\n  - {name: a, kind: asn, items: []}\n",
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("duplicate list name 'a'"), "{err}");
     }
 

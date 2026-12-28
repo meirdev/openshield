@@ -129,7 +129,7 @@ max_request_body_buffer: 4096
 request_body_limit_action: reject
 log_payloads: true
 lists:
-  - {name: admins, kind: ip, items: ["10.0.0.0/8"]}
+  - {name: admins, kind: ip, items: [{ip: 10.0.0.0/8}]}
 rulesets:
   - name: main
     kind: root
@@ -177,7 +177,7 @@ rulesets:
     #[test]
     fn waf_validation_still_runs() {
         let err = ServerConfig::from_yaml(
-            "listen: a\nupstream: b\nlists:\n  - {name: x, kind: ip}\n  - {name: x, kind: ip}\n",
+            "listen: a\nupstream: b\nlists:\n  - {name: x, kind: ip, items: []}\n  - {name: x, kind: asn, items: []}\n",
         )
         .unwrap_err();
         assert!(err.to_string().contains("duplicate list name"), "{err}");

@@ -20,10 +20,8 @@ log_payloads: true
 lists:
   - name: blocked_ips
     kind: ip
-    items: ["203.0.113.0/24"]
-  - name: scanner_ua
-    kind: substring
-    items: ["sqlmap", "nikto", "nmap"]
+    items:
+      - { ip: 203.0.113.0/24, comment: "documentation range" }
 
 # JWTs signed with a shared secret; see README.md for minting one.
 token_configurations:
@@ -48,7 +46,7 @@ rulesets:
 
       - id: scanners
         action: block
-        expression: "http.user_agent in $scanner_ua"
+        expression: 'http.user_agent matches r"(?i)sqlmap|nikto|nmap"'
         action_parameters:
           response: {status_code: 403, content: "scanner blocked"}
 

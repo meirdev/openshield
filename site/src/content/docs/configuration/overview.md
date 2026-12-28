@@ -24,7 +24,7 @@ audit_log:
 lists:
   - name: office
     kind: ip
-    items: ["203.0.113.0/24"]
+    items: [{ ip: 203.0.113.0/24 }]
 rulesets:
   - name: main
     kind: root

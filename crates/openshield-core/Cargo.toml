@@ -21,7 +21,6 @@ log.workspace = true
 ip_network_table.workspace = true
 ip_network.workspace = true
 regex.workspace = true
-aho-corasick.workspace = true
 base64.workspace = true
 pingora-limits.workspace = true
 sha1.workspace = true

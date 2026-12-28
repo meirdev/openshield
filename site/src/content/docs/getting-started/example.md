@@ -38,7 +38,7 @@ The application listens on port 3000, and OpenShield forwards to it from port 80
 | Request                                            | Result             | Why                                                                      |
 | -------------------------------------------------- | ------------------ | ------------------------------------------------------------------------ |
 | `GET /`                                            | `200`              | Forwarded; the application echoes it                                     |
-| `GET /` with `User-Agent: sqlmap/1.7`              | `403`              | Substring list of scanner user agents                                    |
+| `GET /` with `User-Agent: sqlmap/1.7`              | `403`              | Scanner names matched in the user agent                                  |
 | 6 × `POST /login` within a minute                  | `429` on the sixth | Rate limit of five per minute per client IP, then a minute of mitigation |
 | `GET /api/private/profile`                         | `401`              | No JWT; `is_jwt_valid("api")` is false                                   |
 | … with `Authorization: Bearer $(python3 token.py)` | `200`              | Valid HS256 token                                                        |

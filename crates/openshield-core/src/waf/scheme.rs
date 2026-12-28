@@ -1,7 +1,7 @@
 use wirefilter_engine::{ExecutionContext, LhsValue, Scheme, SchemeBuilder, Type};
 
 use super::functions;
-use super::lists::{BytesListDefinition, IpListDefinition};
+use super::lists::{AsnListDefinition, IpListDefinition};
 
 macro_rules! opt {
     ($b:expr, $name:expr, Str) => {
@@ -163,7 +163,7 @@ pub fn build(token_ids: &[String]) -> Scheme {
 
     // lists
     b.add_list(Type::Ip, IpListDefinition).unwrap();
-    b.add_list(Type::Bytes, BytesListDefinition).unwrap();
+    b.add_list(Type::Int, AsnListDefinition).unwrap();
 
     b.build()
 }

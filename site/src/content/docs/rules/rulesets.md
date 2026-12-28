@@ -51,7 +51,7 @@ A root rule with `action: execute` includes the ruleset named in `action_paramet
 lists:
   - name: office
     kind: ip
-    items: ["203.0.113.0/24"]
+    items: [{ ip: 203.0.113.0/24 }]
 
 rulesets:
   - name: detections

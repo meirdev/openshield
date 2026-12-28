@@ -15,7 +15,7 @@ use crate::firewall::Waf;
 use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, MatchedRule};
 use crate::waf::data::{GeoData, MultipartPartData, RequestData, ResponseData};
 use crate::waf::engine::{Phase, RuleAction};
-use crate::waf::{lists, populate, scheme};
+use crate::waf::{populate, scheme};
 
 /// The response a rule asked the host to send in place of the proxied one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +167,7 @@ pub struct Transaction {
 impl Transaction {
     pub(crate) fn new(waf: Arc<Waf>) -> Self {
         let mut ctx = scheme::new_context(&waf.scheme);
-        lists::install(&mut ctx, &waf.scheme, &waf.ip_lists, &waf.bytes_lists);
+        waf.lists.install(&mut ctx, &waf.scheme);
         let settings = &waf.settings;
         let req = BodyStream::new(settings.max_request_body_buffer);
         let res = BodyStream::new(settings.max_response_body_buffer);

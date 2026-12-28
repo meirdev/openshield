@@ -16,8 +16,9 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use openshield_core::config::WafConfig;
 use openshield_core::waf::data::{RequestData, ResponseData};
 use openshield_core::waf::jwt::JwtValidator;
+use openshield_core::waf::lists::Lists;
 use openshield_core::waf::ratelimit::{Limits, MemoryStore, RateLimitKey, RateLimitStore};
-use openshield_core::waf::{lists, populate, scheme};
+use openshield_core::waf::{populate, scheme};
 use openshield_core::{ResponseOutcome, Waf};
 use wirefilter_engine::{Bytes as WfBytes, TypedArray, TypedMap};
 
@@ -53,9 +54,9 @@ rulesets:
       - id: blocked-ips
         action: block
         expression: "ip.src in $blocked_ips"
-      - id: scanners
+      - id: hosting-asns
         action: block
-        expression: "http.user_agent in $scanner_ua"
+        expression: "ip.src.asnum in $hosting"
       - id: admin-office-only
         action: block
         expression: 'starts_with(http.request.uri.path, "/admin/") and not ip.src in $office'
@@ -112,14 +113,18 @@ lists:
     items: [{}]
   - name: office
     kind: ip
-    items: ["10.0.0.0/8"]
-  - name: scanner_ua
-    kind: substring
-    items: [sqlmap, nikto, nmap, masscan, zgrab, nuclei, wpscan, dirbuster]
+    items: [{{ip: 10.0.0.0/8}}]
+  - name: hosting
+    kind: asn
+    items: [{{asn: 16509}}, {{asn: 14061}}, {{asn: 24940}}, {{asn: 16276}}, {{asn: 63949}}]
 "#,
         if opts.text_audit { "text" } else { "json" },
         opts.inspect_response_body,
-        blocked.join(", ")
+        blocked
+            .iter()
+            .map(|ip| format!("{{ip: \"{ip}\"}}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     if opts.jwt_tokens {
         yaml.push_str(&JWT_TOKENS.replace("{JWT_SECRET_B64}", JWT_SECRET_B64));
@@ -601,7 +606,7 @@ fn current_cookies(header: &str) -> Vec<(String, String)> {
 
 fn populate_fields(c: &mut Criterion) {
     let sch = scheme::build(&[]);
-    let (ip_lists, bytes_lists) = lists::build_from_config(&[]).unwrap();
+    let lists = Lists::default();
     let req = benign();
     let cookie_header = populate::get_header(&req.headers, "cookie").unwrap();
 
@@ -611,7 +616,7 @@ fn populate_fields(c: &mut Criterion) {
             benign,
             |req| {
                 let mut ctx = scheme::new_context(&sch);
-                lists::install(&mut ctx, &sch, &ip_lists, &bytes_lists);
+                lists.install(&mut ctx, &sch);
                 populate::request_fields(&mut ctx, &sch, &req);
                 black_box(ctx)
             },
@@ -621,7 +626,7 @@ fn populate_fields(c: &mut Criterion) {
     group.bench_function("new_context+lists", |b| {
         b.iter(|| {
             let mut ctx = scheme::new_context(&sch);
-            lists::install(&mut ctx, &sch, &ip_lists, &bytes_lists);
+            lists.install(&mut ctx, &sch);
             black_box(ctx)
         })
     });
@@ -654,9 +659,9 @@ fn populate_fields(c: &mut Criterion) {
 fn expressions(c: &mut Criterion) {
     let config = WafConfig::from_yaml(&config(&Opts::default())).unwrap();
     let sch = scheme::build(&[]);
-    let (ip_lists, bytes_lists) = lists::build_from_config(&config.lists).unwrap();
+    let lists = Lists::from_config(&config.lists).unwrap();
     let mut ctx = scheme::new_context(&sch);
-    lists::install(&mut ctx, &sch, &ip_lists, &bytes_lists);
+    lists.install(&mut ctx, &sch);
     populate::request_fields(&mut ctx, &sch, &benign());
     let json: String = (0..2000)
         .map(|i| format!("\"k{i}\":\"value-{i}\""))
@@ -675,7 +680,7 @@ fn expressions(c: &mut Criterion) {
     let cases = [
         ("path_eq", r#"http.request.uri.path == "/admin""#),
         ("ip_list", "ip.src in $blocked_ips"),
-        ("ua_substring_list", "http.user_agent in $scanner_ua"),
+        ("asn_list", "ip.src.asnum in $hosting"),
         (
             "lower_matches",
             r#"lower(http.request.uri.path) matches "\.(php|asp|jsp)$""#,
