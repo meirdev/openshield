@@ -80,7 +80,7 @@ impl ServerConfig {
     }
 
     pub fn from_yaml(yaml: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let config: ServerConfig = serde_yaml::from_str(yaml)?;
+        let config: ServerConfig = openshield_core::config::parse_yaml(yaml)?;
         config.validate()?;
         Ok(config)
     }

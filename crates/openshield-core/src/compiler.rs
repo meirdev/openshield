@@ -186,7 +186,7 @@ mod tests {
     use super::*;
 
     fn load(yaml: &str) -> Result<Engine, Box<dyn std::error::Error>> {
-        let cfg: config::WafConfig = serde_yaml::from_str(yaml)?;
+        let cfg: config::WafConfig = serde_saphyr::from_str(yaml)?;
         let scheme = crate::waf::scheme::build(&cfg.token_ids());
         compile(&cfg, &scheme, None)
     }
@@ -328,7 +328,7 @@ rulesets:
 
     #[test]
     fn execute_with_true_runs_ruleset_unconditionally() {
-        let cfg: config::WafConfig = serde_yaml::from_str(&format!(
+        let cfg: config::WafConfig = serde_saphyr::from_str(&format!(
             r#"{BASE}
   - name: main
     kind: root
@@ -367,7 +367,7 @@ rulesets:
     fn jwt_config(rules: &str) -> config::WafConfig {
         use crate::waf::jwt::test_support::hs256_config;
 
-        serde_yaml::from_str(&format!(
+        serde_saphyr::from_str(&format!(
             "token_configurations:{}rulesets:\n  - name: main\n    kind: \
              root\n    rules:\n{rules}",
             hs256_config("api")

@@ -68,7 +68,7 @@ mod tests {
     use crate::waf::scheme;
 
     fn lists(yaml: &str) -> Lists {
-        let cfg: Vec<ListConfig> = serde_yaml::from_str(yaml).unwrap();
+        let cfg: Vec<ListConfig> = serde_saphyr::from_str(yaml).unwrap();
         Lists::from_config(&cfg).unwrap()
     }
 
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn invalid_ip_item_is_an_error() {
         let cfg: Vec<ListConfig> =
-            serde_yaml::from_str("- {name: bad, kind: ip, items: [{ip: 10.0.0.1/8}]}").unwrap();
+            serde_saphyr::from_str("- {name: bad, kind: ip, items: [{ip: 10.0.0.1/8}]}").unwrap();
         let err = Lists::from_config(&cfg).unwrap_err();
         assert!(
             err.starts_with("list 'bad': invalid IP or CIDR '10.0.0.1/8'"),
