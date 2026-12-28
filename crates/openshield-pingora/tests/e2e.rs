@@ -105,11 +105,7 @@ impl Proxy {
         let config = std::fs::read_to_string(examples.join("config.yaml"))
             .unwrap()
             .replace("127.0.0.1:8080", &format!("127.0.0.1:{port}"))
-            .replace("127.0.0.1:3000", &format!("127.0.0.1:{upstream_port}"))
-            .replace(
-                "./openapi/petstore.yaml",
-                examples.join("openapi/petstore.yaml").to_str().unwrap(),
-            );
+            .replace("127.0.0.1:3000", &format!("127.0.0.1:{upstream_port}"));
         let config = format!(
             "{config}\npid_file: {dir}/openshield.pid\nupgrade_sock: {dir}/upgrade.sock\n",
             dir = dir.display()
@@ -270,12 +266,12 @@ async fn example_configuration_end_to_end() {
 
     // Blocked in the request_body phase, where pingora drops the connection
     // afterwards.
-    let body = r#"{"species":"dragon"}"#;
+    let body = r#"{"name":"rex","role":"admin"}"#;
     assert_keepalive_honest(
         &proxy,
-        "api body missing a required property",
+        "admin signup",
         &format!(
-            "POST /api/v1/pets HTTP/1.1\r\nHost: example.com\r\n\
+            "POST /signup HTTP/1.1\r\nHost: example.com\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         ),
@@ -356,66 +352,28 @@ async fn example_configuration_end_to_end() {
     .await;
 
     expect(
-        "valid api query",
-        client.get(url("/api/v1/pets?limit=10")),
-        forwarded,
-        "",
-    )
-    .await;
-    expect(
-        "query above maximum",
-        client.get(url("/api/v1/pets?limit=500")),
-        StatusCode::BAD_REQUEST,
-        "request does not match the API schema",
-    )
-    .await;
-    expect(
-        "path parameter of the wrong type",
-        client.get(url("/api/v1/pets/rex")),
-        StatusCode::BAD_REQUEST,
-        "request does not match the API schema",
-    )
-    .await;
-    expect(
-        "unknown api endpoint",
-        client.get(url("/api/v1/owners")),
-        StatusCode::NOT_FOUND,
-        "unknown endpoint",
-    )
-    .await;
-    expect(
-        "valid api body",
+        "user signup",
         client
-            .post(url("/api/v1/pets"))
+            .post(url("/signup"))
             .header("content-type", "application/json")
-            .body(r#"{"name":"Rex","species":"dog"}"#),
+            .body(r#"{"name":"rex","role":"user"}"#),
         forwarded,
-        r#"\"name\":\"Rex\""#,
+        r#"\"role\":\"user\""#,
     )
     .await;
     expect(
-        "api body missing a required property",
+        "admin signup",
         client
-            .post(url("/api/v1/pets"))
+            .post(url("/signup"))
             .header("content-type", "application/json")
-            .body(r#"{"species":"dragon"}"#),
-        StatusCode::BAD_REQUEST,
-        "body does not match the API schema",
-    )
-    .await;
-    expect(
-        "api body with the wrong media type",
-        client
-            .post(url("/api/v1/pets"))
-            .header("content-type", "text/plain")
-            .body("Rex"),
-        StatusCode::BAD_REQUEST,
-        "body does not match the API schema",
+            .body(r#"{"name":"rex","role":"admin"}"#),
+        StatusCode::FORBIDDEN,
+        "role not allowed",
     )
     .await;
 
     // The blocks above should have produced audit records.
     let logs = proxy.logs();
     assert!(logs.contains("rules: scanners:block"), "{logs}");
-    assert!(logs.contains("rules: invalid-api-body:block"), "{logs}");
+    assert!(logs.contains("rules: no-admin-signup:block"), "{logs}");
 }

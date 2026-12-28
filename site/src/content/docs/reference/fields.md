@@ -83,4 +83,3 @@ Available from `response_headers`; the body from `response_body`.
 | `score.{name}`                              | Integer             | A declared [score](../../rules/scores/); starts at zero and is refreshed at the start of each phase |
 | `http.request.jwt.claims.{iss,sub,aud,jti}` | Map<Array<String>>  | [JWT validation](../../protections/jwt-validation/#claims), keyed by configuration                  |
 | `http.request.jwt.claims.{iat,nbf}.sec`     | Map<Array<Integer>> |                                                                                                     |
-| `schema_validation.*`                       | Various             | [Schema validation](../../protections/schema-validation/#fields)                                    |

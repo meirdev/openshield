@@ -45,9 +45,6 @@ pub struct WafConfig {
     pub token_configurations: Vec<TokenConfig>,
 
     #[serde(default)]
-    pub schemas: Vec<SchemaConfig>,
-
-    #[serde(default)]
     pub audit_log: crate::logging::AuditLogConfig,
 
     #[serde(default)]
@@ -62,18 +59,6 @@ pub struct TokenConfig {
     pub description: Option<String>,
     pub token_sources: Vec<String>,
     pub credentials: TokenCredentials,
-}
-
-/// An OpenAPI document that requests to `hosts` are validated against.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SchemaConfig {
-    pub name: String,
-    /// OpenAPI 3.0 or 3.1 document, JSON or YAML by extension.
-    pub file: PathBuf,
-    /// Bare hostnames the schema describes, without port; empty means every
-    /// host.
-    #[serde(default)]
-    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -409,32 +394,6 @@ impl WafConfig {
                 return Err(format!("token configuration '{}' has no keys", tc.id).into());
             }
         }
-        for schema in &self.schemas {
-            if schema.name.is_empty() {
-                return Err("schema name is required".into());
-            }
-            for host in &schema.hosts {
-                let bare = !host.is_empty()
-                    && !host.ends_with('.')
-                    && !host.contains([':', '/', '[', ' ', '\t']);
-                if !bare {
-                    return Err(format!(
-                        "schema '{}': host '{host}' must be a bare hostname without port",
-                        schema.name
-                    )
-                    .into());
-                }
-            }
-            if self
-                .schemas
-                .iter()
-                .filter(|s| s.name == schema.name)
-                .count()
-                > 1
-            {
-                return Err(format!("duplicate schema name '{}'", schema.name).into());
-            }
-        }
         for rs in &self.rulesets {
             if rs.name.is_empty() {
                 return Err("ruleset name is required".into());
@@ -674,39 +633,6 @@ token_configurations:
         let err =
             parse("lists:\n  - {name: a, kind: ip}\n  - {name: a, kind: string}\n").unwrap_err();
         assert!(err.to_string().contains("duplicate list name 'a'"), "{err}");
-    }
-
-    #[test]
-    fn schemas_parse_and_need_unique_names() {
-        let cfg = parse(
-            "schemas:\n  - {name: pets, file: ./pets.yaml, hosts: \
-             [api.example.com]}\n  - {name: all, file: all.json}\n",
-        )
-        .unwrap();
-        assert_eq!(cfg.schemas[0].hosts, ["api.example.com"]);
-        assert_eq!(cfg.schemas[1].file, PathBuf::from("all.json"));
-        assert!(cfg.schemas[1].hosts.is_empty());
-
-        let err = parse(
-            "schemas:\n  - {name: pets, file: a.yaml}\n  - {name: pets, \
-             file: b.yaml}\n",
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("duplicate schema name 'pets'"),
-            "{err}"
-        );
-
-        for host in ["api.example.com:8443", "api.example.com.", "", "https://x"] {
-            let err = parse(&format!(
-                "schemas:\n  - {{name: pets, file: a.yaml, hosts: ['{host}']}}\n"
-            ))
-            .unwrap_err();
-            assert!(
-                err.to_string().contains("must be a bare hostname"),
-                "{host}: {err}"
-            );
-        }
     }
 
     #[test]

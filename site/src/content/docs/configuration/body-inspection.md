@@ -38,8 +38,6 @@ Because this is a rule, an earlier terminal match can skip it, and detection-onl
 
 The `.raw` fields contain the retained bytes, and `.truncated` indicates whether the buffer omitted any received data. The corresponding `.size` records the bytes received when those fields were populated. If inspection ends early and the remaining body streams through, the size stops updating, so it may be smaller than the final transfer.
 
-[Schema validation](../../protections/schema-validation/) reports truncated bodies for matched operations as `body_size` violations instead of validating partial documents.
-
 ## What the body phase sees
 
 Alongside `http.request.body.raw`, parsed URL-encoded forms populate `http.request.body.form`, while multipart forms populate `http.request.body.multipart` and its metadata. These parsed fields may be incomplete if the buffer was truncated.

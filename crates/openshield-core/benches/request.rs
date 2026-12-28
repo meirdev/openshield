@@ -17,41 +17,9 @@ use openshield_core::config::WafConfig;
 use openshield_core::waf::data::{RequestData, ResponseData};
 use openshield_core::waf::jwt::JwtValidator;
 use openshield_core::waf::ratelimit::{Limits, MemoryStore, RateLimitKey, RateLimitStore};
-use openshield_core::waf::schema::SchemaValidator;
 use openshield_core::waf::{lists, populate, scheme};
 use openshield_core::{ResponseOutcome, Waf};
-use openshield_openapi::{CompiledSpec, Match};
 use wirefilter_engine::{Bytes as WfBytes, TypedArray, TypedMap};
-
-const PETSTORE: &str = r#"
-openapi: 3.1.0
-info: {title: Pets, version: "1"}
-servers: [{url: /api/v1}]
-paths:
-  /pets:
-    get:
-      parameters:
-        - {name: limit, in: query, schema: {type: integer, maximum: 100}}
-      responses: {"200": {description: ok}}
-    post:
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: {type: string, minLength: 1}
-                age: {type: integer}
-                notes: {type: string}
-      responses: {"201": {description: created}}
-  /pets/{id}:
-    get:
-      parameters:
-        - {name: id, in: path, required: true, schema: {type: integer}}
-      responses: {"200": {description: ok}}
-"#;
 
 const JWT_SECRET: &[u8] = b"openshield-demo-secret-change-me!";
 const JWT_SECRET_B64: &str = "b3BlbnNoaWVsZC1kZW1vLXNlY3JldC1jaGFuZ2UtbWUh";
@@ -127,7 +95,7 @@ struct Opts {
     body_rule: bool,
     log_every_request: bool,
     inspect_response_body: bool,
-    jwt_and_schema: bool,
+    jwt_tokens: bool,
     text_audit: bool,
 }
 
@@ -154,8 +122,8 @@ lists:
         opts.inspect_response_body,
         blocked.join(", ")
     );
-    if opts.jwt_and_schema {
-        yaml.push_str(&jwt_and_schema());
+    if opts.jwt_tokens {
+        yaml.push_str(&JWT_TOKENS.replace("{JWT_SECRET_B64}", JWT_SECRET_B64));
     }
     yaml.push_str(RULES);
     if opts.body_rule {
@@ -167,24 +135,14 @@ lists:
     yaml
 }
 
-fn jwt_and_schema() -> String {
-    let spec = std::env::temp_dir().join(format!("openshield-bench-{}.yaml", std::process::id()));
-    std::fs::write(&spec, PETSTORE).unwrap();
-    format!(
-        r#"
+const JWT_TOKENS: &str = r#"
 token_configurations:
   - id: api
     token_sources: ['http.request.headers["authorization"][0]']
     credentials:
       keys:
-        - {{kty: oct, kid: k1, alg: HS256, k: {JWT_SECRET_B64}}}
-schemas:
-  - name: pets
-    file: {}
-"#,
-        spec.display()
-    )
-}
+        - {kty: oct, kid: k1, alg: HS256, k: {JWT_SECRET_B64}}
+"#;
 
 fn waf(opts: &Opts) -> Arc<Waf> {
     let config = WafConfig::from_yaml(&config(opts)).expect("config");
@@ -354,13 +312,13 @@ fn transaction(c: &mut Criterion) {
     });
     let full = waf(&Opts {
         body_rule: true,
-        jwt_and_schema: true,
+        jwt_tokens: true,
         ..Opts::default()
     });
 
     let mut group = c.benchmark_group("transaction");
     group.throughput(Throughput::Elements(1));
-    for (name, waf) in [("base", &base), ("jwt+schema", &full)] {
+    for (name, waf) in [("base", &base), ("jwt", &full)] {
         for (kind, make) in [
             ("benign", benign as fn() -> RequestData),
             ("attack", attack),
@@ -771,7 +729,7 @@ fn expressions(c: &mut Criterion) {
 
 fn jwt(c: &mut Criterion) {
     let config = WafConfig::from_yaml(&config(&Opts {
-        jwt_and_schema: true,
+        jwt_tokens: true,
         ..Opts::default()
     }))
     .unwrap();
@@ -802,55 +760,6 @@ fn jwt(c: &mut Criterion) {
             })
         });
     }
-    group.finish();
-}
-
-/// Schema validation of the request line and parameters, and of a body.
-fn schema(c: &mut Criterion) {
-    let config = WafConfig::from_yaml(&config(&Opts {
-        jwt_and_schema: true,
-        ..Opts::default()
-    }))
-    .unwrap();
-    let schemas = SchemaValidator::new(&config.schemas).unwrap();
-    let json = json_body(1024);
-    let post = post_json();
-    let (Some(post_request), _) = schemas.check_request(&post).unwrap() else {
-        panic!("POST /api/v1/pets should match");
-    };
-
-    let mut group = c.benchmark_group("schema");
-    for (name, make) in [
-        ("matched", benign as fn() -> RequestData),
-        ("unmatched", attack),
-    ] {
-        let req = make();
-        group.bench_function(BenchmarkId::new("check_request", name), |b| {
-            b.iter(|| black_box(schemas.check_request(&req)))
-        });
-    }
-    group.bench_function("check_body/json_1k", |b| {
-        b.iter(|| {
-            black_box(schemas.check_body(&post_request, Some("application/json"), &json, false))
-        })
-    });
-
-    // The pieces of a matched request, as the openapi crate exposes them.
-    let spec = CompiledSpec::from_yaml(PETSTORE).unwrap();
-    let query = "limit=10&sort=name&page=2&fields=name,age&include=owner";
-    let headers = benign().headers;
-    group.bench_function("openapi/match_operation", |b| {
-        b.iter(|| black_box(spec.match_operation("GET", "/api/v1/pets/42")))
-    });
-    let Match::Operation(op) = spec.match_operation("GET", "/api/v1/pets") else {
-        panic!("GET /api/v1/pets should match");
-    };
-    group.bench_function("openapi/validate_parameters", |b| {
-        b.iter(|| black_box(op.validate_parameters(Some(query), &headers)))
-    });
-    group.bench_function("openapi/undeclared_query_parameters", |b| {
-        b.iter(|| black_box(op.undeclared_query_parameters(query)))
-    });
     group.finish();
 }
 
@@ -907,7 +816,6 @@ criterion_group!(
     populate_fields,
     expressions,
     jwt,
-    schema,
     ratelimit
 );
 criterion_main!(benches);

@@ -31,7 +31,7 @@ In this example, the sixth matching request in a fresh window returns `429` and 
 
 The `characteristics` field selects which requests share a counter. For example, `[ip.src, http.request.uri.path]` counts each client's requests to each path separately, while `[http.request.jwt.claims.sub.values]` groups requests by their combined token subjects. These entries must be field names, not expressions.
 
-Missing fields contribute nothing to the key, so requests without those values can share a counter. A token-based rule should therefore require a valid token and subject. Similarly, when using `[ip.src, schema_validation.operation.template]`, guard the rule with `schema_validation.operation.matched`.
+Missing fields contribute nothing to the key, so requests without those values can share a counter. A token-based rule should therefore require a valid token and subject.
 
 Only requests that reach the rule and match its expression count toward the limit. The counter also includes the rule ID, so give rate-limited rules distinct IDs to keep their counts separate.
 

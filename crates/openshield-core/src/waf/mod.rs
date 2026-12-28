@@ -6,5 +6,4 @@ pub mod lists;
 pub mod payload;
 pub mod populate;
 pub mod ratelimit;
-pub mod schema;
 pub mod scheme;

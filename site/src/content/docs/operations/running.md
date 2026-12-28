@@ -43,7 +43,7 @@ The process log goes to stderr and is controlled by `logging.level` or the `RUST
 RUST_LOG=openshield=debug,pingora=info openshield -c config.yaml
 ```
 
-At `debug`, OpenShield logs each rule match, why JWTs were rejected, and why schema operations did not match.
+At `debug`, OpenShield logs each rule match and why JWTs were rejected.
 
 ## Exit codes
 

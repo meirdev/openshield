@@ -28,7 +28,7 @@ cargo build --release --locked
 ./target/release/openshield --version
 ```
 
-The build produces `target/release/openshield`, whose runtime dependencies depend on the target you chose. When deploying it, also provide any TLS files, databases, schemas, or challenge pages named in its configuration.
+The build produces `target/release/openshield`, whose runtime dependencies depend on the target you chose. When deploying it, also provide any TLS files, databases, or challenge pages named in its configuration.
 
 ## The nginx module
 

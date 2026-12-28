@@ -9,8 +9,8 @@ A rule's `phase` selects the data and point in the lifecycle at which it runs. T
 
 | Phase              | Runs when                         | Available                                                                                                          | Can                                      |
 | ------------------ | --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `request_headers`  | The request headers arrive        | Client IP and GeoIP, URI, headers, cookies, query arguments, JWT results and claims, schema results for parameters | Block, allow, challenge, log, score      |
-| `request_body`     | Body inspection finishes          | Everything above, plus the raw body, form fields, multipart parts, schema results for the body                     | Block, allow, log, score                 |
+| `request_headers`  | The request headers arrive        | Client IP and GeoIP, URI, headers, cookies, query arguments, JWT results and claims                                | Block, allow, challenge, log, score      |
+| `request_body`     | Body inspection finishes          | Everything above, plus the raw body, form fields and multipart parts                                               | Block, allow, log, score                 |
 | `response_headers` | The upstream's headers arrive     | Everything above, plus the response status and headers                                                             | Log, score                               |
 | `response_body`    | Response body inspection finishes | Everything above, plus the response body                                                                           | Replace or suppress the body, log, score |
 | `logging`          | The request is complete           | Everything collected                                                                                               | Log, score                               |
@@ -25,6 +25,6 @@ A request blocked in `request_headers` does not proceed through the upstream pha
 
 ## Choosing a phase
 
-Choose the earliest phase that has the data a rule needs. A header-phase block avoids sending the request upstream, while rules that inspect form fields or schema body violations must wait for `request_body`.
+Choose the earliest phase that has the data a rule needs. A header-phase block avoids sending the request upstream, while rules that inspect the body or form fields must wait for `request_body`.
 
 Rules that read [scores](../scores/) also need a later phase than the rules that increment them, because score fields refresh between phases. Use `logging` for decisions that only contribute to the audit record, after the response has been handled.

@@ -16,7 +16,6 @@ use crate::waf::engine::{Engine, Phase};
 use crate::waf::jwt::JwtValidator;
 use crate::waf::lists::{self, BytesListMatcher, IpListMatcher};
 use crate::waf::ratelimit::{MemoryStore, RateLimitManager, RateLimitStore};
-use crate::waf::schema::SchemaValidator;
 use crate::waf::scheme;
 
 /// Request-processing settings that apply to every transaction.
@@ -52,7 +51,6 @@ pub struct Waf {
     pub(crate) scheme: Scheme,
     pub(crate) engine: Engine,
     pub(crate) jwt: JwtValidator,
-    pub(crate) schemas: SchemaValidator,
     pub(crate) ip_lists: IpListMatcher,
     pub(crate) bytes_lists: BytesListMatcher,
     pub(crate) geoip: Option<GeoIp>,
@@ -108,12 +106,6 @@ impl Waf {
             );
         }
 
-        let schemas = SchemaValidator::new(&config.schemas)
-            .map_err(|e| format!("failed to load schemas: {e}"))?;
-        if !schemas.is_empty() {
-            info!("Schemas: {}", config.schemas.len());
-        }
-
         let (ip_lists, bytes_lists) = lists::build_from_config(&config.lists)
             .map_err(|e| format!("failed to load lists: {e}"))?;
 
@@ -145,7 +137,6 @@ impl Waf {
             scheme,
             engine,
             jwt,
-            schemas,
             ip_lists,
             bytes_lists,
             geoip,

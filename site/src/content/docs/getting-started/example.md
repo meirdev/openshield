@@ -1,16 +1,15 @@
 ---
 title: The example
-description: "Run the example application and try rules for lists, rate limits, JWTs, and OpenAPI validation."
+description: "Run the example application and try rules for lists, rate limits, JWTs, and request bodies."
 sidebar:
   order: 4
 ---
 
-The repository's [`examples/`](https://github.com/meirdev/openshield/tree/main/examples) directory pairs an echo application with the WAF configuration used by the proxy's end-to-end test. It lets you try lists, rate limiting, JWTs, and schema validation without supplying GeoIP databases or Turnstile credentials, which are not included.
+The repository's [`examples/`](https://github.com/meirdev/openshield/tree/main/examples) directory pairs an echo application with the WAF configuration used by the proxy's end-to-end test. It lets you try lists, rate limiting, JWTs, and body inspection without supplying GeoIP databases or Turnstile credentials, which are not included.
 
 | File                    | Purpose                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------- |
-| `config.yaml`           | Lists, a rate limit, JWT validation, an OpenAPI schema, text logs                             |
-| `openapi/petstore.yaml` | The schema requests under `/api/v1` are checked against                                       |
+| `config.yaml`           | Lists, a rate limit, JWT validation, a body rule, text logs                                   |
 | `upstream.py`           | The protected application: echoes each request as JSON                                        |
 | `token.py`              | Mints a JWT the configuration accepts                                                         |
 
@@ -43,11 +42,8 @@ The application listens on port 3000, and OpenShield forwards to it from port 80
 | 6 × `POST /login` within a minute                  | `429` on the sixth | Rate limit of five per minute per client IP, then a minute of mitigation |
 | `GET /api/private/profile`                         | `401`              | No JWT; `is_jwt_valid("api")` is false                                   |
 | … with `Authorization: Bearer $(python3 token.py)` | `200`              | Valid HS256 token                                                        |
-| `GET /api/v1/pets?limit=10`                        | `200`              | Matches the schema                                                       |
-| `GET /api/v1/pets?limit=500`                       | `400`              | `limit` above its maximum                                                |
-| `GET /api/v1/owners`                               | `404`              | No such operation in the schema                                          |
-| `POST /api/v1/pets` with `{"name":"Rex"}`          | `200`              | Body matches the schema                                                  |
-| `POST /api/v1/pets` with `{"species":"dragon"}`    | `400`              | Required property missing, enum violated                                 |
+| `POST /signup` with `{"role":"user"}`              | `200`              | Forwarded                                                                |
+| `POST /signup` with `{"role":"admin"}`             | `403`              | Blocked in `request_body` by a JSON lookup on the body                   |
 
 The commands are in the example's `README.md`, ready to paste.
 
