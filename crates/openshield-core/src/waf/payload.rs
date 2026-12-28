@@ -25,12 +25,12 @@ pub fn referenced_fields(ast: &FilterAst) -> Vec<String> {
     collector.fields
 }
 
-pub fn capture_into(
+pub fn capture(
     scheme: &Scheme,
     ctx: &ExecutionContext<'_>,
     field_names: &[String],
-    out: &mut Map<String, Value>,
-) {
+) -> Map<String, Value> {
+    let mut out = Map::new();
     for name in field_names {
         let Ok(field) = scheme.get_field(name) else {
             continue;
@@ -42,4 +42,5 @@ pub fn capture_into(
             out.insert(name.clone(), json);
         }
     }
+    out
 }

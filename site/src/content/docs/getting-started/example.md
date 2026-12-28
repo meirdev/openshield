@@ -59,8 +59,9 @@ When rules match, the request also produces an audit record. Because the example
 
 ```text
 2026-10-25T09:44:33.326Z [1ae4c898-…] block 127.0.0.1 127.0.0.1:8080 "GET / HTTP/1.1" -> 403
-  rules: scanners:block
-  payload http.user_agent: "sqlmap/1.7"
+  rules:
+    scanners block
+      http.user_agent: "sqlmap/1.7"
   > host: 127.0.0.1:8080
   > user-agent: sqlmap/1.7
 ```

@@ -61,4 +61,4 @@ Use a valid HTTP status code in a request phase. In `response_body`, only `conte
 
 ## Logging
 
-OpenShield collects logging-enabled matches into one audit record per request. Rules skipped during evaluation are absent, and rate-limited rules appear only when their limit is exceeded. Setting `logging: {enabled: false}` removes a rule from that record, but its terminal decision can still appear in `waf_action`; see [Logs](../../operations/logs/).
+OpenShield collects logging-enabled matches into one audit record per request. Rules skipped during evaluation are absent, and rate-limited rules appear only when their limit is exceeded. Setting `logging: {enabled: false}` removes a rule from that record, but its terminal decision can still appear in `waf.action`; see [Logs](../../operations/logs/).

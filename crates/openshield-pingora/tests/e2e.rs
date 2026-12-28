@@ -1,10 +1,10 @@
 //! Runs the built proxy with `examples/config.yaml` in front of an echo
 //! upstream and sends the requests the example README describes.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::collections::BTreeSet;
 use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -374,6 +374,9 @@ async fn example_configuration_end_to_end() {
 
     // The blocks above should have produced audit records.
     let logs = proxy.logs();
-    assert!(logs.contains("rules: scanners:block"), "{logs}");
-    assert!(logs.contains("rules: no-admin-signup:block"), "{logs}");
+    assert!(logs.contains("  rules:\n    scanners block\n"), "{logs}");
+    assert!(
+        logs.contains("  rules:\n    no-admin-signup block\n"),
+        "{logs}"
+    );
 }

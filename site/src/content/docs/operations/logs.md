@@ -44,15 +44,21 @@ The WAF writes an audit record when at least one logging-enabled rule matches, c
 {
   "request_id": "1ae4c898-…",
   "timestamp": "2026-10-25T09:44:33.326Z",
-  "waf_action": "block",
-  "waf_matched_rules": [
-    { "id": "traversal-args", "action": "score" },
-    { "id": "block-suspicious", "action": "block" }
-  ],
-  "waf_score": 10,
-  "waf_payloads": {
-    "http.request.uri.args.values": ["../../etc/passwd"],
-    "waf.score": 10
+  "waf": {
+    "action": "block",
+    "score": 10,
+    "rules": [
+      {
+        "id": "traversal-args",
+        "action": "score",
+        "payloads": { "http.request.uri.args.values": ["../../etc/passwd"] }
+      },
+      {
+        "id": "block-suspicious",
+        "action": "block",
+        "payloads": { "waf.score": 10 }
+      }
+    ]
   },
   "request": {
     "client_ip": "127.0.0.1",
@@ -61,34 +67,38 @@ The WAF writes an audit record when at least one logging-enabled rule matches, c
     "host": "127.0.0.1:8080",
     "path": "/download",
     "query": "file=..%2F..%2Fetc%2Fpasswd",
-    "headers": [
-      ["host", "127.0.0.1:8080"],
-      ["user-agent", "curl/8.18.0"]
-    ],
-    "body": null,
+    "headers": {
+      "host": ["127.0.0.1:8080"],
+      "user-agent": ["curl/8.18.0"]
+    },
     "body_size": 0
   },
   "response": {
     "status": 403,
-    "headers": [["content-type", "text/plain"]],
+    "headers": { "content-type": ["text/plain"] },
     "body_size": 18
   }
 }
 ```
 
-With `log_payloads: true`, the `waf_payloads` map includes fields captured from logging-enabled matches and is omitted when empty. This setting does not control the rest of the record: headers are still stored as `[name, value]` pairs that preserve repeated names.
+`waf.action` is the terminal decision and `waf.score` the final [score](../../rules/scores/), omitted when zero. `waf.rules` lists the logging-enabled matches in evaluation order. With `log_payloads: true`, each match carries `payloads`: the fields its expression references, with the values they had when it matched, so two rules reading `waf.score` at different times each show their own value. Under [detection-only mode](../../configuration/logging/#detection-only-mode), `waf.detection_only` is `true` and the action was not enforced.
+
+`log_payloads` does not control the rest of the record. Headers are an object from lowercase name to the list of values, in order of first appearance, so a repeated header such as `cookie` keeps every value.
 
 Captured bodies contain the retained buffer decoded as text. The proxy can capture request bodies without body rules, while response-body capture requires `inspect_response_body: true`. The `response` object itself appears when the host supplies response headers.
 
 Body-size fields measure data seen by the core, which may be less than the full transfer if inspection ends early. An uninspected response body may therefore report zero; see [Body sizes and truncation](../../configuration/body-inspection/#body-sizes-and-truncation).
 
-The text format puts a summary on one line and details below it, request lines marked `>` and response lines `<`:
+The text format puts a summary on one line and details below it: each matched rule with its payloads indented under it, then request lines marked `>` and response lines `<`. Detection-only records add a `detection only: not enforced` line.
 
 ```text
 2026-10-25T09:44:33.326Z [1ae4c898-…] block 127.0.0.1 127.0.0.1:8080 "GET /download?file=… HTTP/1.1" -> 403
-  rules: traversal-args:score, block-suspicious:block
+  rules:
+    traversal-args score
+      http.request.uri.args.values: ["../../etc/passwd"]
+    block-suspicious block
+      waf.score: 10
   score: 10
-  payload http.request.uri.args.values: ["../../etc/passwd"]
   > host: 127.0.0.1:8080
   > user-agent: curl/8.18.0
   < content-type: text/plain

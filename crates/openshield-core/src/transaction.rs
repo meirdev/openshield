@@ -11,7 +11,7 @@ use serde::Serialize;
 use wirefilter_engine::ExecutionContext;
 
 use crate::firewall::Waf;
-use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, MatchedRule};
+use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, AuditWaf, Headers, MatchedRule};
 use crate::waf::data::{GeoData, MultipartPartData, RequestData, ResponseData};
 use crate::waf::engine::{Phase, RuleAction};
 use crate::waf::{populate, scheme};
@@ -158,8 +158,7 @@ pub struct Transaction {
     req: BodyStream,
     res: BodyStream,
     score: i64,
-    matched_rules: Vec<(String, String)>, // (rule_id, action)
-    payloads: serde_json::Map<String, serde_json::Value>,
+    matched_rules: Vec<MatchedRule>,
     action: String,
 }
 
@@ -179,7 +178,6 @@ impl Transaction {
             res,
             score: 0,
             matched_rules: Vec::new(),
-            payloads: serde_json::Map::new(),
             action: "pass".into(),
         }
     }
@@ -418,11 +416,7 @@ impl Transaction {
             bytes_sent: self.res.buffer.total_size,
             error: outcome.error,
             waf_action: self.action.clone(),
-            waf_matched_rules: self
-                .matched_rules
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect(),
+            waf_matched_rules: self.matched_rules.iter().map(|r| r.id.clone()).collect(),
         };
 
         if self.matched_rules.is_empty() || self.waf.audit_log.is_empty() {
@@ -432,13 +426,13 @@ impl Transaction {
         let headers = self
             .request
             .as_ref()
-            .map(|r| r.headers.clone())
+            .map(|r| Headers::group(&r.headers))
             .unwrap_or_default();
         let body = lossy_body(&self.req.buffer.buf);
 
         let response = outcome.headers.map(|headers| AuditResponse {
             status: outcome.status,
-            headers: headers.to_vec(),
+            headers: Headers::group(headers),
             body: lossy_body(&self.res.buffer.buf),
             body_size: self.res.buffer.total_size,
         });
@@ -446,13 +440,12 @@ impl Transaction {
         let audit = AuditLogEntry {
             request_id: self.id.clone(),
             timestamp,
-            waf_action: std::mem::take(&mut self.action),
-            waf_matched_rules: std::mem::take(&mut self.matched_rules)
-                .into_iter()
-                .map(|(id, action)| MatchedRule { id, action })
-                .collect(),
-            waf_score: self.score,
-            waf_payloads: std::mem::take(&mut self.payloads),
+            waf: AuditWaf {
+                action: std::mem::take(&mut self.action),
+                detection_only: self.waf.detection_only,
+                score: self.score,
+                rules: std::mem::take(&mut self.matched_rules),
+            },
             request: AuditRequest {
                 client_ip,
                 method,
@@ -480,19 +473,15 @@ impl Transaction {
             &mut self.ctx,
             &mut self.score,
             &mut self.matched_rules,
-            &mut self.payloads,
         );
 
         let taken = match &action {
-            RuleAction::Block { rule_id, log, .. } => Some((rule_id, *log, "block")),
-            RuleAction::Allow { rule_id, log } => Some((rule_id, *log, "allow")),
-            RuleAction::Challenge { rule_id, log } => Some((rule_id, *log, "challenge")),
+            RuleAction::Block { .. } => Some("block"),
+            RuleAction::Allow { .. } => Some("allow"),
+            RuleAction::Challenge { .. } => Some("challenge"),
             RuleAction::NoMatch => None,
         };
-        if let Some((rule_id, log, name)) = taken {
-            if log {
-                self.matched_rules.push((rule_id.clone(), name.into()));
-            }
+        if let Some(name) = taken {
             self.action = name.into();
         }
 
@@ -755,8 +744,8 @@ mod tests {
         let audit = audits
             .first()
             .expect("matched rule should produce an audit entry");
-        assert_eq!(audit.waf_action, "block");
-        assert_eq!(audit.waf_matched_rules[0].id, "admin");
+        assert_eq!(audit.waf.action, "block");
+        assert_eq!(audit.waf.rules[0].id, "admin");
     }
 
     #[test]
@@ -1026,19 +1015,57 @@ challenge:
         assert_eq!(audits.len(), 1, "one audit entry per transaction");
         let audit = &audits[0];
         assert_eq!(audit.request_id, record.request_id);
-        assert_eq!(audit.waf_action, "block");
-        assert_eq!(audit.waf_matched_rules.len(), 1);
-        assert_eq!(audit.waf_matched_rules[0].action, "block");
+        assert_eq!(audit.waf.action, "block");
+        assert_eq!(audit.waf.rules.len(), 1);
+        assert_eq!(audit.waf.rules[0].action, "block");
         assert_eq!(audit.request.path, "/admin");
         assert_eq!(
             audit.request.headers,
-            [("user-agent".to_string(), "curl".to_string())]
+            Headers(vec![("user-agent".into(), vec!["curl".into()])])
         );
         assert_eq!(audit.request.body.as_deref(), Some("payload"));
         assert_eq!(audit.request.body_size, 7);
         let response = audit.response.as_ref().expect("response was written");
         assert_eq!(response.status, 418);
-        assert_eq!(response.headers, headers);
+        assert_eq!(response.headers, Headers::group(&headers));
+    }
+
+    #[test]
+    fn audit_payloads_belong_to_each_rule() {
+        let rules = r#"
+- id: up
+  action: score
+  expression: 'true'
+  action_parameters: { increment: 10 }
+- id: at-10
+  action: log
+  expression: 'waf.score >= 10'
+- id: up-more
+  action: score
+  expression: 'true'
+  action_parameters: { increment: 5 }
+- id: at-15
+  action: log
+  expression: 'waf.score >= 15 and http.request.uri.path == "/x"'
+"#;
+        let (waf, audits) = waf_with_audit("log_payloads: true", rules);
+        let mut tx = waf.transaction();
+        tx.request_headers(request("/x", &[]));
+        tx.finish(ResponseOutcome {
+            status: 200,
+            headers: None,
+            error: None,
+        });
+        let audits = audits.lock().unwrap();
+        let waf = &audits[0].waf;
+        assert_eq!(waf.score, 15);
+        let ids: Vec<&str> = waf.rules.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["up", "at-10", "up-more", "at-15"]);
+        // Each rule keeps the values it matched on, not the latest ones.
+        assert_eq!(waf.rules[1].payloads["waf.score"], 10);
+        assert_eq!(waf.rules[3].payloads["waf.score"], 15);
+        assert_eq!(waf.rules[3].payloads["http.request.uri.path"], "/x");
+        assert!(!waf.rules[3].payloads.contains_key("http.host"));
     }
 
     #[test]
@@ -1059,7 +1086,7 @@ challenge:
         });
         let audits = audits.lock().unwrap();
         let audit = audits.first().expect("logging rule should be recorded");
-        assert_eq!(audit.waf_matched_rules[0].id, "tail");
+        assert_eq!(audit.waf.rules[0].id, "tail");
         assert!(audit.response.is_none());
     }
 

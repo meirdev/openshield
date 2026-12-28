@@ -1,4 +1,4 @@
-use super::{AuditLogEntry, Formatter};
+use super::{AuditLogEntry, Formatter, Headers};
 
 pub struct JsonFormatter;
 
@@ -35,7 +35,7 @@ impl Formatter for TextFormatter {
             "{} [{}] {} {} {} \"{} {} {}\" -> {}",
             entry.timestamp,
             entry.request_id,
-            entry.waf_action,
+            entry.waf.action,
             req.client_ip,
             req.host,
             req.method,
@@ -44,17 +44,20 @@ impl Formatter for TextFormatter {
             status
         );
 
-        let rules: Vec<String> = entry
-            .waf_matched_rules
-            .iter()
-            .map(|r| format!("{}:{}", r.id, r.action))
-            .collect();
-        let _ = writeln!(out, "  rules: {}", rules.join(", "));
-        if entry.waf_score != 0 {
-            let _ = writeln!(out, "  score: {}", entry.waf_score);
+        if entry.waf.detection_only {
+            let _ = writeln!(out, "  detection only: not enforced");
         }
-        for (k, v) in &entry.waf_payloads {
-            let _ = writeln!(out, "  payload {k}: {v}");
+        if !entry.waf.rules.is_empty() {
+            let _ = writeln!(out, "  rules:");
+        }
+        for rule in &entry.waf.rules {
+            let _ = writeln!(out, "    {} {}", rule.id, rule.action);
+            for (field, value) in &rule.payloads {
+                let _ = writeln!(out, "      {field}: {value}");
+            }
+        }
+        if entry.waf.score != 0 {
+            let _ = writeln!(out, "  score: {}", entry.waf.score);
         }
 
         write_headers(&mut out, '>', &req.headers);
@@ -67,10 +70,12 @@ impl Formatter for TextFormatter {
     }
 }
 
-fn write_headers(out: &mut String, mark: char, headers: &[(String, String)]) {
+fn write_headers(out: &mut String, mark: char, headers: &Headers) {
     use std::fmt::Write as _;
-    for (name, value) in headers {
-        let _ = writeln!(out, "  {mark} {name}: {value}");
+    for (name, values) in &headers.0 {
+        for value in values {
+            let _ = writeln!(out, "  {mark} {name}: {value}");
+        }
     }
 }
 
@@ -111,29 +116,33 @@ fn excerpt(s: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
 
-    use super::super::{AuditRequest, AuditResponse, MatchedRule};
+    use super::super::{AuditRequest, AuditResponse, AuditWaf, MatchedRule};
     use super::*;
 
     fn entry() -> AuditLogEntry {
         AuditLogEntry {
             request_id: "7f3c".into(),
             timestamp: "2026-10-25T10:00:00.000Z".into(),
-            waf_action: "block".into(),
-            waf_matched_rules: vec![
-                MatchedRule {
-                    id: "admin".into(),
-                    action: "block".into(),
-                },
-                MatchedRule {
-                    id: "942100".into(),
-                    action: "log".into(),
-                },
-            ],
-            waf_score: 10,
-            waf_payloads: serde_json::Map::from_iter([(
-                "http.request.uri.path".to_string(),
-                serde_json::Value::String("/admin".into()),
-            )]),
+            waf: AuditWaf {
+                action: "block".into(),
+                detection_only: false,
+                score: 10,
+                rules: vec![
+                    MatchedRule {
+                        id: "admin".into(),
+                        action: "block".into(),
+                        payloads: serde_json::Map::from_iter([(
+                            "http.request.uri.path".to_string(),
+                            serde_json::Value::String("/admin".into()),
+                        )]),
+                    },
+                    MatchedRule {
+                        id: "942100".into(),
+                        action: "log".into(),
+                        payloads: serde_json::Map::new(),
+                    },
+                ],
+            },
             request: AuditRequest {
                 client_ip: "10.0.0.1".into(),
                 method: "POST".into(),
@@ -141,18 +150,18 @@ mod tests {
                 host: "example.com".into(),
                 path: "/admin".into(),
                 query: "x=1".into(),
-                headers: vec![
+                headers: Headers::group(&[
                     ("content-type".to_string(), "text/plain".to_string()),
                     ("user-agent".to_string(), "curl".to_string()),
-                    ("cookie".to_string(), "a=1".to_string()),
+                    ("Cookie".to_string(), "a=1".to_string()),
                     ("cookie".to_string(), "b=2".to_string()),
-                ],
+                ]),
                 body: Some("pay\nload".into()),
                 body_size: 8,
             },
             response: Some(AuditResponse {
                 status: 418,
-                headers: vec![("content-type".to_string(), "text/plain".to_string())],
+                headers: Headers::group(&[("content-type".to_string(), "text/plain".to_string())]),
                 body: None,
                 body_size: 4,
             }),
@@ -165,9 +174,11 @@ mod tests {
         assert_eq!(
             text,
             "2026-10-25T10:00:00.000Z [7f3c] block 10.0.0.1 example.com \"POST /admin?x=1 HTTP/1.1\" -> 418\n\
-             \x20 rules: admin:block, 942100:log\n\
+             \x20 rules:\n\
+             \x20   admin block\n\
+             \x20     http.request.uri.path: \"/admin\"\n\
+             \x20   942100 log\n\
              \x20 score: 10\n\
-             \x20 payload http.request.uri.path: \"/admin\"\n\
              \x20 > content-type: text/plain\n\
              \x20 > user-agent: curl\n\
              \x20 > cookie: a=1\n\
@@ -181,8 +192,9 @@ mod tests {
     #[test]
     fn empty_parts_are_omitted() {
         let mut e = entry();
-        e.waf_score = 0;
-        e.waf_payloads.clear();
+        e.waf.score = 0;
+        e.waf.rules.truncate(1);
+        e.waf.rules[0].payloads.clear();
         e.request.query.clear();
         e.request.body = None;
         e.request.body_size = 0;
@@ -191,7 +203,8 @@ mod tests {
         assert_eq!(
             text,
             "2026-10-25T10:00:00.000Z [7f3c] block 10.0.0.1 example.com \"POST /admin HTTP/1.1\" -> -\n\
-             \x20 rules: admin:block, 942100:log\n\
+             \x20 rules:\n\
+             \x20   admin block\n\
              \x20 > content-type: text/plain\n\
              \x20 > user-agent: curl\n\
              \x20 > cookie: a=1\n\
@@ -218,16 +231,35 @@ mod tests {
         let bytes = JsonFormatter.format(&entry());
         assert!(bytes.ends_with(b"\n"));
         let v: serde_json::Value = serde_json::from_slice(&bytes[..bytes.len() - 1]).unwrap();
-        assert_eq!(v["waf_action"], "block");
+        assert_eq!(
+            v["waf"],
+            serde_json::json!({
+                "action": "block",
+                "score": 10,
+                "rules": [
+                    {"id": "admin", "action": "block", "payloads": {"http.request.uri.path": "/admin"}},
+                    {"id": "942100", "action": "log"}
+                ]
+            }),
+            "detection_only is omitted when off, payloads when empty"
+        );
         assert_eq!(v["request"]["path"], "/admin");
-        // Headers keep wire order and repeated names.
+        // Headers are an object of value arrays, names folded to lowercase.
         assert_eq!(
-            v["request"]["headers"][2],
-            serde_json::json!(["cookie", "a=1"])
+            v["request"]["headers"],
+            serde_json::json!({
+                "content-type": ["text/plain"],
+                "user-agent": ["curl"],
+                "cookie": ["a=1", "b=2"]
+            })
         );
-        assert_eq!(
-            v["request"]["headers"][3],
-            serde_json::json!(["cookie", "b=2"])
-        );
+        // Key order follows first appearance.
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.find("\"content-type\"").unwrap() < text.find("\"cookie\"").unwrap());
+
+        let mut e = entry();
+        e.waf.detection_only = true;
+        let v: serde_json::Value = serde_json::from_slice(&JsonFormatter.format(&e)).unwrap();
+        assert_eq!(v["waf"]["detection_only"], true);
     }
 }
