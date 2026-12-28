@@ -50,17 +50,17 @@ Available from `request_headers`.
 
 Available from `request_body`.
 
-| Field                                                                                                                       | Type                 | Value                                                                                |
-| --------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------ |
-| `http.request.body.raw`                                                                                                     | String               | The body, up to the buffer limit                                                     |
-| `http.request.body.size`                                                                                                    | Integer              | Bytes received when body fields were populated; may exclude later passthrough chunks |
-| `http.request.body.truncated`                                                                                               | Boolean              | The body was larger than the buffer                                                  |
-| `http.request.body.mime`                                                                                                    | String               | The `Content-Type`; available from `request_headers`                                 |
-| `http.request.body.form`                                                                                                    | Map<Array<String>>   | Form fields by name (`application/x-www-form-urlencoded`)                            |
-| `http.request.body.form.names`, `.values`                                                                                   | Array<String>        |                                                                                      |
-| `http.request.body.multipart`                                                                                               | Map<Array<String>>   | Multipart parts by name                                                              |
-| `http.request.body.multipart.values`                                                                                        | Array<String>        | One value per part                                                                   |
-| `http.request.body.multipart.names`, `.filenames`, `.content_types`, `.content_dispositions`, `.content_transfer_encodings` | Array<Array<String>> | One array per part: empty if absent, otherwise one value                             |
+| Field                                                                                                                       | Type                 | Value                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------- |
+| `http.request.body.raw`                                                                                                     | String               | The body, up to the buffer limit                                                      |
+| `http.request.body.size`                                                                                                    | Integer              | The declared `Content-Length` (available from `request_headers`), else bytes received |
+| `http.request.body.truncated`                                                                                               | Boolean              | The body was larger than the buffer                                                   |
+| `http.request.body.mime`                                                                                                    | String               | The `Content-Type`; available from `request_headers`                                  |
+| `http.request.body.form`                                                                                                    | Map<Array<String>>   | Form fields by name (`application/x-www-form-urlencoded`)                             |
+| `http.request.body.form.names`, `.values`                                                                                   | Array<String>        |                                                                                       |
+| `http.request.body.multipart`                                                                                               | Map<Array<String>>   | Multipart parts by name                                                               |
+| `http.request.body.multipart.values`                                                                                        | Array<String>        | One value per part                                                                    |
+| `http.request.body.multipart.names`, `.filenames`, `.content_types`, `.content_dispositions`, `.content_transfer_encodings` | Array<Array<String>> | One array per part: empty if absent, otherwise one value                              |
 
 ## Response
 

@@ -34,7 +34,19 @@ Because this is a rule, an earlier terminal match can skip it, and detection-onl
 
 ## Body sizes and truncation
 
-The `.raw` fields contain the retained bytes, and `.truncated` indicates whether the buffer omitted any received data. The corresponding `.size` records the bytes received when those fields were populated. If inspection ends early and the remaining body streams through, the size stops updating, so it may be smaller than the final transfer.
+The `.raw` fields contain the retained bytes, and `.truncated` indicates whether the buffer omitted any received data.
+
+`http.request.body.size` is the size the client declared in `Content-Length`, as in Cloudflare, so it is the full size even when the body is truncated. It is set already in `request_headers`, which lets a header rule refuse a large upload before the body is read:
+
+```yaml
+- id: upload-too-large
+  action: block
+  expression: "http.request.body.size > 10485760"
+  action_parameters:
+    response: { status_code: 413, content: "request body too large" }
+```
+
+Without a valid `Content-Length` (for example a chunked upload), the field is absent in `request_headers` and in the body phase holds the bytes received when the body fields were populated. If inspection ends early and the rest of the body streams through, that count stops, so it may be smaller than the final transfer. `http.response.body.size` always counts received bytes this way.
 
 ## What the body phase sees
 

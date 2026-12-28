@@ -675,7 +675,7 @@ fn expressions(c: &mut Criterion) {
         &mut ctx,
         &sch,
         json.as_bytes(),
-        json.len(),
+        json.len() as u64,
         false,
         Some("application/json"),
     );

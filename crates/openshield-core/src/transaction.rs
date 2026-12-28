@@ -529,17 +529,21 @@ impl Transaction {
     /// buffer.
     fn finalize_request_body(&mut self) {
         let waf = Arc::clone(&self.waf);
-        let content_type = self
-            .request
-            .as_ref()
-            .and_then(|r| populate::get_header(&r.headers, "content-type"))
+        let headers = self.request.as_ref().map(|r| r.headers.as_slice());
+        let content_type = headers
+            .and_then(|h| populate::get_header(h, "content-type"))
             .map(str::to_string);
         let body = &self.req.buffer;
+        // Like Cloudflare, report the declared size: the received bytes stop
+        // counting once an oversized body streams through uninspected.
+        let size = headers
+            .and_then(populate::declared_body_size)
+            .unwrap_or(body.total_size as u64);
         populate::body_fields(
             &mut self.ctx,
             &waf.scheme,
             &body.buf,
-            body.total_size,
+            size,
             body.truncated,
             content_type.as_deref(),
         );
@@ -849,6 +853,43 @@ challenge:
         assert_eq!(
             tx.request_body_chunk(b"abcd", true),
             BodyVerdict::Forward(b"abcd".to_vec())
+        );
+    }
+
+    #[test]
+    fn request_body_size_is_the_declared_size() {
+        let rules = r#"
+- id: too-large
+  action: block
+  expression: http.request.body.size > 10
+  action_parameters:
+    response: { status_code: 413 }
+- id: size
+  phase: request_body
+  action: block
+  expression: http.request.body.size == 10 and http.request.body.truncated
+"#;
+        let settings = "max_request_body_buffer: 4";
+        // Declared too large: refused in the headers phase, body unread.
+        let mut tx = waf(settings, rules).transaction();
+        let verdict = tx.request_headers(request("/", &[("content-length", "11")]));
+        assert_eq!(verdict, Verdict::Block(block(413, None)));
+
+        // The body phase reports the declared size, not the bytes received
+        // before inspection stopped.
+        let mut tx = waf(settings, rules).transaction();
+        tx.request_headers(request("/", &[("content-length", "10")]));
+        assert_eq!(
+            tx.request_body_chunk(b"abcdef", false),
+            BodyVerdict::Block(block(403, None))
+        );
+
+        // Without Content-Length, the received bytes.
+        let mut tx = waf(settings, rules).transaction();
+        tx.request_headers(request("/", &[("transfer-encoding", "chunked")]));
+        assert_eq!(
+            tx.request_body_chunk(b"abcdef", false),
+            BodyVerdict::Forward(b"abcdef".to_vec())
         );
     }
 

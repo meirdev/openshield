@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wirefilter_engine::{ExecutionContext, LhsValue, Scheme};
 
-use super::{get_header, parse_form_urlencoded, set_field, split_pairs};
+use super::{declared_body_size, get_header, parse_form_urlencoded, set_field, split_pairs};
 use crate::waf::data::RequestData;
 
 fn parse_cookies(cookie_header: &str) -> Vec<(String, String)> {
@@ -203,6 +203,11 @@ pub fn request_fields(ctx: &mut ExecutionContext<'static>, scheme: &Scheme, req:
     if let Some(v) = get_header(&req.headers, "content-type") {
         set_field!(ctx, scheme, "http.request.body.mime", Str, v);
     }
+    // Known before the body arrives, so header rules can refuse a large
+    // upload without reading it. The body phase keeps this value.
+    if let Some(size) = declared_body_size(&req.headers) {
+        set_field!(ctx, scheme, "http.request.body.size", Int, size);
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +223,45 @@ mod tests {
         let mut ctx = context(&scheme);
         request_fields(&mut ctx, &scheme, req);
         (scheme, ctx)
+    }
+
+    #[test]
+    fn body_size_from_content_length() {
+        let size = |headers: &[(&str, &str)]| {
+            let headers: Vec<(String, String)> = headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            crate::waf::populate::declared_body_size(&headers)
+        };
+        assert_eq!(size(&[("Content-Length", "42")]), Some(42));
+        assert_eq!(
+            size(&[("content-length", "7"), ("content-length", "7")]),
+            Some(7)
+        );
+        assert_eq!(size(&[("content-length", "7, 7")]), Some(7));
+        assert_eq!(size(&[]), None);
+        assert_eq!(size(&[("content-length", "7, 8")]), None, "values disagree");
+        assert_eq!(size(&[("content-length", "-1")]), None);
+        assert_eq!(size(&[("content-length", "+5")]), None);
+        assert_eq!(size(&[("content-length", "")]), None);
+        assert_eq!(
+            size(&[("content-length", "5"), ("transfer-encoding", "chunked")]),
+            None,
+            "transfer-encoding wins"
+        );
+
+        // The field is set already in the headers phase.
+        let mut req = empty_request();
+        req.headers
+            .push(("content-length".into(), "1048577".into()));
+        let (scheme, ctx) = populate(&req);
+        assert!(check(&scheme, &ctx, "http.request.body.size > 1048576"));
+        let (scheme, ctx) = populate(&empty_request());
+        assert!(
+            !check(&scheme, &ctx, "http.request.body.size >= 0"),
+            "absent without the header"
+        );
     }
 
     #[test]
