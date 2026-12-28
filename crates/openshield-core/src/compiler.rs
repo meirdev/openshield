@@ -351,13 +351,7 @@ rulesets:
         let mut ctx = crate::waf::scheme::new_context(&scheme);
         let path = scheme.get_field("http.request.uri.path").unwrap();
         ctx.set_field_value(path, "/a1").unwrap();
-        let action = engine.evaluate(
-            &Phase::RequestHeaders,
-            &mut ctx,
-            &mut 0,
-            &mut Vec::new(),
-            &mut Default::default(),
-        );
+        let action = engine.evaluate(&Phase::RequestHeaders, &mut ctx, &mut 0, &mut Vec::new());
         match action {
             crate::waf::engine::RuleAction::Block { rule_id, .. } => assert_eq!(rule_id, "1"),
             _ => panic!("expected Block by rule '1'"),
@@ -409,13 +403,7 @@ rulesets:
             populate::request_fields(&mut ctx, &scheme, &req);
             let outcomes = jwt.evaluate(&ctx);
             populate::jwt_fields(&mut ctx, &scheme, &outcomes);
-            match engine.evaluate(
-                &Phase::RequestHeaders,
-                &mut ctx,
-                &mut 0,
-                &mut Vec::new(),
-                &mut Default::default(),
-            ) {
+            match engine.evaluate(&Phase::RequestHeaders, &mut ctx, &mut 0, &mut Vec::new()) {
                 RuleAction::Block { rule_id, .. } => Some(rule_id),
                 _ => None,
             }

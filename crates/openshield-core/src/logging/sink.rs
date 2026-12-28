@@ -63,17 +63,19 @@ fn write_locked(file: &mut File, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use super::super::{AuditRequest, JsonFormatter};
+    use super::super::{AuditRequest, AuditWaf, Headers, JsonFormatter};
     use super::*;
 
     fn entry(id: &str, padding: usize) -> AuditLogEntry {
         AuditLogEntry {
             request_id: id.to_string(),
             timestamp: "t".into(),
-            waf_action: "block".into(),
-            waf_matched_rules: Vec::new(),
-            waf_score: 0,
-            waf_payloads: serde_json::Map::new(),
+            waf: AuditWaf {
+                action: "block".into(),
+                detection_only: false,
+                score: 0,
+                rules: Vec::new(),
+            },
             request: AuditRequest {
                 client_ip: "1.2.3.4".into(),
                 method: "GET".into(),
@@ -81,7 +83,7 @@ mod tests {
                 host: "h".into(),
                 path: "x".repeat(padding),
                 query: String::new(),
-                headers: Vec::new(),
+                headers: Headers::default(),
                 body: None,
                 body_size: 0,
             },

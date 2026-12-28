@@ -75,8 +75,10 @@ The blocked response has an empty body. Its audit record on stderr includes:
 
 ```json
 {
-  "waf_action": "block",
-  "waf_matched_rules": [{ "id": "block-traversal", "action": "block" }]
+  "waf": {
+    "action": "block",
+    "rules": [{ "id": "block-traversal", "action": "block" }]
+  }
 }
 ```
 
@@ -107,7 +109,7 @@ To see what a rule would block while still forwarding requests, add this top-lev
 detection_only: true
 ```
 
-The traversal request now reaches the application, though its audit record still says `waf_action: block`. That value records the rule's decision; the access log's `status` shows the response actually sent. See [detection-only behavior](../../configuration/logging/#detection-only-mode) for how other rules and limits are affected.
+The traversal request now reaches the application, though its audit record still says `"action": "block"`, now with `"detection_only": true`. That value records the rule's decision; the access log's `status` shows the response actually sent. See [detection-only behavior](../../configuration/logging/#detection-only-mode) for how other rules and limits are affected.
 
 When you are ready to enforce the policy, set `detection_only: false`, validate, and restart. You can stop both local servers with `Ctrl+C` when finished.
 

@@ -80,21 +80,60 @@ impl AuditLog {
 pub struct AuditLogEntry {
     pub request_id: String,
     pub timestamp: String,
-    pub waf_action: String,
-    pub waf_matched_rules: Vec<MatchedRule>,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub waf_score: i64,
-    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
-    pub waf_payloads: serde_json::Map<String, serde_json::Value>,
+    pub waf: AuditWaf,
     pub request: AuditRequest,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<AuditResponse>,
+}
+
+/// What the WAF decided and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditWaf {
+    /// The terminal action: `pass`, `allow`, `block` or `challenge`.
+    pub action: String,
+    /// The action was recorded but not enforced.
+    #[serde(skip_serializing_if = "is_false")]
+    pub detection_only: bool,
+    /// The final `waf.score`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub score: i64,
+    /// Matches of logging-enabled rules, in evaluation order.
+    pub rules: Vec<MatchedRule>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MatchedRule {
     pub id: String,
     pub action: String,
+    /// With `log_payloads`, the fields this rule's expression references,
+    /// as they were when it matched.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub payloads: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Header values grouped by lowercase name, in order of first appearance.
+/// Serialized as a JSON object: `{"cookie": ["a=1", "b=2"]}`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Headers(pub Vec<(String, Vec<String>)>);
+
+impl Headers {
+    pub fn group(pairs: &[(String, String)]) -> Self {
+        let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+        for (name, value) in pairs {
+            let name = name.to_ascii_lowercase();
+            match grouped.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, values)) => values.push(value.clone()),
+                None => grouped.push((name, vec![value.clone()])),
+            }
+        }
+        Self(grouped)
+    }
+}
+
+impl Serialize for Headers {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(name, values)| (name, values)))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,8 +144,7 @@ pub struct AuditRequest {
     pub host: String,
     pub path: String,
     pub query: String,
-    /// In wire order; a name may repeat.
-    pub headers: Vec<(String, String)>,
+    pub headers: Headers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     pub body_size: usize,
@@ -115,11 +153,14 @@ pub struct AuditRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditResponse {
     pub status: u16,
-    /// In wire order; a name may repeat.
-    pub headers: Vec<(String, String)>,
+    pub headers: Headers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     pub body_size: usize,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn is_zero(n: &i64) -> bool {

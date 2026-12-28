@@ -6,6 +6,7 @@ use wirefilter_engine::{ExecutionContext, Filter, LhsValue};
 use super::payload;
 use super::ratelimit::{RateLimitKey, RateLimitManager};
 use super::scheme::SCORE_FIELD;
+use crate::logging::MatchedRule;
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -20,6 +21,19 @@ pub enum Action {
         increment: i64,
     },
     Challenge,
+}
+
+impl Action {
+    /// The action's configuration name, as recorded in the audit log.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Block { .. } => "block",
+            Self::Allow => "allow",
+            Self::Log => "log",
+            Self::Score { .. } => "score",
+            Self::Challenge => "challenge",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -47,15 +61,12 @@ pub enum RuleAction {
         status_code: u16,
         content_type: Option<String>,
         content: Option<String>,
-        log: bool,
     },
     Allow {
         rule_id: String,
-        log: bool,
     },
     Challenge {
         rule_id: String,
-        log: bool,
     },
     NoMatch,
 }
@@ -101,8 +112,7 @@ impl Engine {
         phase: &Phase,
         ctx: &mut ExecutionContext<'_>,
         score: &mut i64,
-        matched_rules: &mut Vec<(String, String)>, // (rule_id, action)
-        payloads: &mut serde_json::Map<String, serde_json::Value>,
+        matched_rules: &mut Vec<MatchedRule>,
     ) -> RuleAction {
         let Some(phase_rules) = self.rules.get(phase) else {
             return RuleAction::NoMatch;
@@ -134,8 +144,17 @@ impl Engine {
 
             debug!("Rule '{}' matched (action: {:?})", rule.id, rule.action);
 
-            if self.log_payloads && rule.logging && !rule.log_fields.is_empty() {
-                payload::capture_into(ctx.scheme(), ctx, &rule.log_fields, payloads);
+            if rule.logging {
+                let payloads = if self.log_payloads {
+                    payload::capture(ctx.scheme(), ctx, &rule.log_fields)
+                } else {
+                    serde_json::Map::new()
+                };
+                matched_rules.push(MatchedRule {
+                    id: rule.id.clone(),
+                    action: rule.action.name().into(),
+                    payloads,
+                });
             }
 
             match &rule.action {
@@ -150,21 +169,16 @@ impl Engine {
                         status_code: *status_code,
                         content_type: content_type.clone(),
                         content: content.clone(),
-                        log: rule.logging,
                     };
                 }
                 Action::Allow => {
                     info!("ALLOW by rule '{}'", rule.id);
                     return RuleAction::Allow {
                         rule_id: rule.id.clone(),
-                        log: rule.logging,
                     };
                 }
                 Action::Log => {
                     info!("LOG by rule '{}'", rule.id);
-                    if rule.logging {
-                        matched_rules.push((rule.id.clone(), "log".into()));
-                    }
                 }
                 Action::Score { increment } => {
                     *score = score.saturating_add(*increment);
@@ -174,15 +188,11 @@ impl Engine {
                     );
                     // Later rules, in this phase too, see the new value.
                     let _ = ctx.set_field_value_from_name(SCORE_FIELD, LhsValue::Int(*score));
-                    if rule.logging {
-                        matched_rules.push((rule.id.clone(), "score".into()));
-                    }
                 }
                 Action::Challenge => {
                     info!("CHALLENGE by rule '{}'", rule.id);
                     return RuleAction::Challenge {
                         rule_id: rule.id.clone(),
-                        log: rule.logging,
                     };
                 }
             }
@@ -276,7 +286,9 @@ mod tests {
     struct Outcome {
         action: RuleAction,
         score: i64,
+        /// (rule id, action) of each recorded match.
         matched: Vec<(String, String)>,
+        /// Every recorded match's payloads, merged.
         payloads: Map<String, Value>,
     }
 
@@ -294,14 +306,16 @@ mod tests {
                 .expect("set field value");
         }
         let mut score = 0;
-        let mut matched = Vec::new();
-        let mut payloads = Map::new();
-        let action = engine.evaluate(&phase, &mut ctx, &mut score, &mut matched, &mut payloads);
+        let mut records = Vec::new();
+        let action = engine.evaluate(&phase, &mut ctx, &mut score, &mut records);
         Outcome {
             action,
             score,
-            matched,
-            payloads,
+            matched: records
+                .iter()
+                .map(|r| (r.id.clone(), r.action.clone()))
+                .collect(),
+            payloads: records.into_iter().flat_map(|r| r.payloads).collect(),
         }
     }
 
@@ -335,15 +349,14 @@ mod tests {
             RuleAction::Block {
                 rule_id,
                 status_code,
-                log,
                 ..
             } => {
                 assert_eq!(rule_id, "r1");
                 assert_eq!(status_code, 403);
-                assert!(log, "logging enabled -> hit should be logged");
             }
             _ => panic!("expected Block"),
         }
+        assert_eq!(out.matched, vec![("r1".to_string(), "block".to_string())]);
     }
 
     #[test]
@@ -501,12 +514,8 @@ mod tests {
         );
         let engine = Engine::new(vec![rule], RateLimitManager::new(), false);
         let out = evaluate_once(&engine, &scheme, Phase::RequestHeaders, &evil_host());
-        match out.action {
-            RuleAction::Block { log, .. } => {
-                assert!(!log, "disabled logging -> Block carries log=false")
-            }
-            _ => panic!("expected Block"),
-        }
+        assert!(matches!(out.action, RuleAction::Block { .. }));
+        assert!(out.matched.is_empty(), "disabled logging must not record");
     }
 
     #[test]
@@ -540,7 +549,10 @@ mod tests {
         }
         assert_eq!(
             out.matched,
-            vec![("first-log".to_string(), "log".to_string())]
+            vec![
+                ("first-log".to_string(), "log".to_string()),
+                ("then-block".to_string(), "block".to_string())
+            ]
         );
     }
 

@@ -26,7 +26,7 @@ detection_only: false
 | `logging.access_log` | `/dev/stdout` | `/dev/stdout`, `/dev/stderr` or a file that is appended to                                                          |
 | `audit_log.path`     | `/dev/stderr` | Same choices. Several processes may share one file: each record is written under a file lock                        |
 | `audit_log.format`   | `json`        | Audit log format                                                                                                    |
-| `log_payloads`       | `false`       | Add `waf_payloads` with the field values referenced by logging-enabled matching rules                               |
+| `log_payloads`       | `false`       | Add `payloads` to each matched rule in the audit record: the field values its expression referenced                 |
 | `detection_only`     | `false`       | Record rule decisions without enforcing their block or challenge outcomes                                           |
 
 What the records contain, and the text formats, are described under [Logs](../../operations/logs/).
@@ -39,13 +39,13 @@ Setting a rule's `logging: {enabled: false}` omits its ID from the audit record 
 
 ## Detection-only mode
 
-With `detection_only: true`, OpenShield records rule decisions without enforcing their blocking or challenge actions. A request can therefore have a logged `block` decision while receiving `200` from the upstream.
+With `detection_only: true`, OpenShield records rule decisions without enforcing their blocking or challenge actions. A request can therefore have a logged `block` decision while receiving `200` from the upstream; its audit record marks this with `"detection_only": true`.
 
-Evaluation otherwise follows its normal order: terminal matches stop the phase, and scores and rate-limit counters still change. If you want evaluation to continue after a match, use `action: log`. Body-limit rejection and host limits apply separately, as described in [Body inspection](../body-inspection/).
+Evaluation otherwise follows its normal order: terminal matches stop the phase, and scores and rate-limit counters still change. If you want evaluation to continue after a match, use `action: log`. Host limits apply separately, as described in [Body inspection](../body-inspection/).
 
 ## Captured data
 
-Setting `log_payloads: false` removes the extra `waf_payloads` map, but does not redact the rest of the audit record. Headers, cookies, query strings, and captured bodies can still appear, including request bodies captured by the proxy without body rules. The [audit log reference](../../operations/logs/#audit-log) explains what is retained.
+Setting `log_payloads: false` removes the per-rule `payloads`, but does not redact the rest of the audit record. Headers, cookies, query strings, and captured bodies can still appear, including request bodies captured by the proxy without body rules. The [audit log reference](../../operations/logs/#audit-log) explains what is retained.
 
 ## Rotation
 
