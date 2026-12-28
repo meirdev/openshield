@@ -10,7 +10,6 @@ use std::time::Instant;
 use serde::Serialize;
 use wirefilter_engine::ExecutionContext;
 
-use crate::config::BodyLimitAction;
 use crate::firewall::Waf;
 use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, MatchedRule};
 use crate::waf::data::{GeoData, MultipartPartData, RequestData, ResponseData};
@@ -168,9 +167,8 @@ impl Transaction {
     pub(crate) fn new(waf: Arc<Waf>) -> Self {
         let mut ctx = scheme::new_context(&waf.scheme);
         waf.lists.install(&mut ctx, &waf.scheme);
-        let settings = &waf.settings;
-        let req = BodyStream::new(settings.max_request_body_buffer);
-        let res = BodyStream::new(settings.max_response_body_buffer);
+        let req = BodyStream::new(waf.body.max_request_body_buffer);
+        let res = BodyStream::new(waf.body.max_response_body_buffer);
         Self {
             waf,
             id: uuid::Uuid::new_v4().to_string(),
@@ -280,25 +278,15 @@ impl Transaction {
         self.req.buffer.feed(data);
         self.req.pending.extend_from_slice(data);
 
+        // Over the limit: evaluate the inspected prefix now, with
+        // `http.request.body.truncated` set, and stream the rest uninspected.
         if !end_of_stream && self.req.buffer.truncated {
-            match waf.settings.request_body_limit_action {
-                BodyLimitAction::Reject => {
-                    self.action = "block".into();
-                    return BodyVerdict::Block(Intervention {
-                        status_code: 413,
-                        content_type: None,
-                        content: Some("request body too large".into()),
-                    });
-                }
-                BodyLimitAction::ProcessPartial => {
-                    self.finalize_request_body();
-                    if let Some(intervention) = self.evaluate_body_phase(&Phase::RequestBody) {
-                        return BodyVerdict::Block(intervention);
-                    }
-                    self.req.passthrough = true;
-                    return BodyVerdict::Forward(self.req.release());
-                }
+            self.finalize_request_body();
+            if let Some(intervention) = self.evaluate_body_phase(&Phase::RequestBody) {
+                return BodyVerdict::Block(intervention);
             }
+            self.req.passthrough = true;
+            return BodyVerdict::Forward(self.req.release());
         }
 
         if end_of_stream {
@@ -336,7 +324,7 @@ impl Transaction {
     /// chunk (which may be empty).
     pub fn response_body_chunk(&mut self, data: &[u8], end_of_stream: bool) -> BodyVerdict {
         let waf = Arc::clone(&self.waf);
-        let settings = &waf.settings;
+        let settings = &waf.body;
 
         // Not inspecting, or nothing to act on: stream through, evaluating
         // only for side effects (scores, logging, payload capture).
@@ -361,24 +349,14 @@ impl Transaction {
         self.res.buffer.feed(data);
         self.res.pending.extend_from_slice(data);
 
+        // Over the limit: as for requests, with `http.response.body.truncated`.
         if !end_of_stream && self.res.buffer.truncated {
-            match settings.response_body_limit_action {
-                BodyLimitAction::Reject => {
-                    return self.suppress_response(Intervention {
-                        status_code: 0,
-                        content_type: None,
-                        content: Some("response blocked".into()),
-                    });
-                }
-                BodyLimitAction::ProcessPartial => {
-                    self.finalize_response_body();
-                    if let Some(intervention) = self.evaluate_body_phase(&Phase::ResponseBody) {
-                        return self.suppress_response(intervention);
-                    }
-                    self.res.passthrough = true;
-                    return BodyVerdict::Forward(self.res.release());
-                }
+            self.finalize_response_body();
+            if let Some(intervention) = self.evaluate_body_phase(&Phase::ResponseBody) {
+                return self.suppress_response(intervention);
             }
+            self.res.passthrough = true;
+            return BodyVerdict::Forward(self.res.release());
         }
 
         if end_of_stream {
@@ -518,7 +496,7 @@ impl Transaction {
             self.action = name.into();
         }
 
-        if waf.settings.detection_only {
+        if waf.detection_only {
             RuleAction::NoMatch
         } else {
             action
@@ -635,6 +613,7 @@ mod tests {
 
     use super::*;
     use crate::config::WafConfig;
+    use crate::firewall::BodySettings;
     use crate::logging::{AuditLogEntry, AuditSink};
 
     /// A firewall from top-level `settings` YAML plus root-ruleset `rules`
@@ -662,6 +641,11 @@ mod tests {
             format!("{settings}\nrulesets:\n  - name: main\n    kind: root\n    rules:\n{rules}");
         let config = WafConfig::from_yaml(&yaml).expect("config should parse");
         let mut waf = Waf::from_config(&config).expect("waf should build");
+        // Body settings are the host's; tests give them alongside the WAF's.
+        if !settings.trim().is_empty() {
+            let body: BodySettings = crate::config::parse_yaml(settings).expect("body settings");
+            waf.set_body_settings(body);
+        }
         let audits = Arc::new(Mutex::new(Vec::new()));
         waf.add_audit_sink(Box::new(Capture(Arc::clone(&audits))));
         (Arc::new(waf), audits)
@@ -842,20 +826,35 @@ challenge:
     }
 
     #[test]
-    fn request_body_over_limit_is_rejected() {
-        let settings = "max_request_body_buffer: 4\nrequest_body_limit_action: reject";
-        let mut tx = waf(settings, BLOCK_EVIL_BODY).transaction();
+    fn request_body_over_limit_can_be_blocked_by_a_truncated_rule() {
+        let rules = r#"
+- id: too-large
+  phase: request_body
+  action: block
+  expression: http.request.body.truncated
+  action_parameters:
+    response: { status_code: 413, content: "request body too large" }
+"#;
+        let mut tx = waf("max_request_body_buffer: 4", rules).transaction();
         tx.request_headers(request("/", &[]));
         assert_eq!(
             tx.request_body_chunk(b"abcdef", false),
             BodyVerdict::Block(block(413, Some("request body too large")))
         );
         assert_eq!(tx.action(), "block");
+
+        // A body within the limit is not truncated.
+        let mut tx = waf("max_request_body_buffer: 4", rules).transaction();
+        tx.request_headers(request("/", &[]));
+        assert_eq!(
+            tx.request_body_chunk(b"abcd", true),
+            BodyVerdict::Forward(b"abcd".to_vec())
+        );
     }
 
     #[test]
-    fn request_body_over_limit_process_partial_releases_then_streams() {
-        let settings = "max_request_body_buffer: 4\nrequest_body_limit_action: process_partial";
+    fn request_body_over_limit_releases_then_streams() {
+        let settings = "max_request_body_buffer: 4";
         let mut tx = waf(settings, BLOCK_EVIL_BODY).transaction();
         tx.request_headers(request("/", &[]));
         assert_eq!(
@@ -871,8 +870,8 @@ challenge:
     }
 
     #[test]
-    fn request_body_over_limit_process_partial_blocks_on_inspected_prefix() {
-        let settings = "max_request_body_buffer: 4\nrequest_body_limit_action: process_partial";
+    fn request_body_over_limit_blocks_on_inspected_prefix() {
+        let settings = "max_request_body_buffer: 4";
         let mut tx = waf(settings, BLOCK_EVIL_BODY).transaction();
         tx.request_headers(request("/", &[]));
         assert_eq!(
@@ -945,14 +944,21 @@ challenge:
     }
 
     #[test]
-    fn response_body_over_limit_is_suppressed_on_reject() {
-        let settings = "inspect_response_body: true\nmax_response_body_buffer: 4\n\
-                        response_body_limit_action: reject";
-        let mut tx = waf(settings, BLOCK_SECRET_RESPONSE).transaction();
+    fn response_body_over_limit_can_be_suppressed_by_a_truncated_rule() {
+        let rules = r#"
+- id: too-large
+  phase: response_body
+  action: block
+  expression: http.response.body.truncated
+  action_parameters:
+    response: { content: "response blocked" }
+"#;
+        let settings = "inspect_response_body: true\nmax_response_body_buffer: 4";
+        let mut tx = waf(settings, rules).transaction();
         tx.request_headers(request("/", &[]));
         assert_eq!(
             tx.response_body_chunk(b"abcdef", false),
-            BodyVerdict::Block(block(0, Some("response blocked")))
+            BodyVerdict::Block(block(403, Some("response blocked")))
         );
     }
 

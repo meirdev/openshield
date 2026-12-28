@@ -20,21 +20,6 @@ pub struct WafConfig {
     #[serde(default)]
     pub detection_only: bool,
 
-    #[serde(default = "default_max_request_body_buffer")]
-    pub max_request_body_buffer: usize,
-
-    #[serde(default)]
-    pub request_body_limit_action: BodyLimitAction,
-
-    #[serde(default)]
-    pub inspect_response_body: bool,
-
-    #[serde(default = "default_max_response_body_buffer")]
-    pub max_response_body_buffer: usize,
-
-    #[serde(default)]
-    pub response_body_limit_action: BodyLimitAction,
-
     /// Log the payload values that triggered each matched rule (audit log).
     #[serde(default)]
     pub log_payloads: bool,
@@ -196,14 +181,6 @@ pub enum Action {
     Execute,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum BodyLimitAction {
-    #[default]
-    ProcessPartial,
-    Reject,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct ActionParameters {
     #[serde(default)]
@@ -328,12 +305,6 @@ pub struct RateLimitConfig {
 }
 
 // Defaults
-fn default_max_request_body_buffer() -> usize {
-    1_048_576
-}
-fn default_max_response_body_buffer() -> usize {
-    1_048_576
-}
 fn default_true() -> bool {
     true
 }

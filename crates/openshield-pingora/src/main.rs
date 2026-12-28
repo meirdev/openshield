@@ -70,7 +70,10 @@ fn main() {
     info!("Config loaded from {:?}", cli.config);
 
     let waf = match Waf::from_config(&config.waf) {
-        Ok(waf) => Arc::new(waf),
+        Ok(mut waf) => {
+            waf.set_body_settings(config.body.clone());
+            Arc::new(waf)
+        }
         Err(e) => {
             error!("Failed to initialize WAF: {}", e);
             std::process::exit(1);

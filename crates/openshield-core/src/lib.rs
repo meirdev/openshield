@@ -15,7 +15,7 @@ pub mod logging;
 pub mod transaction;
 pub mod waf;
 
-pub use firewall::{Settings, Waf};
+pub use firewall::{BodySettings, Waf};
 pub use transaction::{
     BodyVerdict, Intervention, ResponseOutcome, Transaction, TransactionSummary, Verdict,
 };

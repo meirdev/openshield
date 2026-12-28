@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use log::info;
+use serde::Deserialize;
 use wirefilter_engine::Scheme;
 
 use crate::challenge::ChallengeManager;
 use crate::compiler;
-use crate::config::{BodyLimitAction, WafConfig};
+use crate::config::WafConfig;
 use crate::geoip::GeoIp;
 use crate::logging::{AuditLog, AuditSink};
 use crate::transaction::Transaction;
@@ -18,27 +19,27 @@ use crate::waf::lists::Lists;
 use crate::waf::ratelimit::{MemoryStore, RateLimitManager, RateLimitStore};
 use crate::waf::scheme;
 
-/// Request-processing settings that apply to every transaction.
-#[derive(Debug, Clone)]
-pub struct Settings {
-    /// Evaluate rules and log, but never block or challenge.
-    pub detection_only: bool,
+/// How much of each body is held for inspection. These belong to the host,
+/// not the WAF configuration: they bound the memory a request may use and
+/// how long the other side waits for a verdict. Rules only see whether a
+/// body was cut short, through the `.truncated` fields.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BodySettings {
+    /// Request bytes retained for inspection.
     pub max_request_body_buffer: usize,
-    pub request_body_limit_action: BodyLimitAction,
+    /// Capture response bodies and run `response_body` rules on them.
     pub inspect_response_body: bool,
+    /// Response bytes retained for inspection.
     pub max_response_body_buffer: usize,
-    pub response_body_limit_action: BodyLimitAction,
 }
 
-impl From<&WafConfig> for Settings {
-    fn from(config: &WafConfig) -> Self {
+impl Default for BodySettings {
+    fn default() -> Self {
         Self {
-            detection_only: config.detection_only,
-            max_request_body_buffer: config.max_request_body_buffer,
-            request_body_limit_action: config.request_body_limit_action,
-            inspect_response_body: config.inspect_response_body,
-            max_response_body_buffer: config.max_response_body_buffer,
-            response_body_limit_action: config.response_body_limit_action,
+            max_request_body_buffer: 1024 * 1024,
+            inspect_response_body: false,
+            max_response_body_buffer: 1024 * 1024,
         }
     }
 }
@@ -55,7 +56,9 @@ pub struct Waf {
     pub(crate) geoip: Option<GeoIp>,
     pub(crate) challenge: Option<ChallengeManager>,
     pub(crate) audit_log: AuditLog,
-    pub(crate) settings: Settings,
+    /// Evaluate rules and log, but never block or challenge.
+    pub(crate) detection_only: bool,
+    pub(crate) body: BodySettings,
     pub(crate) has_request_body_rules: bool,
     pub(crate) has_response_body_rules: bool,
 }
@@ -63,6 +66,12 @@ pub struct Waf {
 impl Waf {
     pub fn add_audit_sink(&mut self, sink: Box<dyn AuditSink>) {
         self.audit_log.add_sink(sink);
+    }
+
+    /// Replace the default body settings (1 MiB each way, response bodies
+    /// not inspected).
+    pub fn set_body_settings(&mut self, body: BodySettings) {
+        self.body = body;
     }
 
     /// Build with the in-process rate-limit store.
@@ -140,7 +149,8 @@ impl Waf {
             geoip,
             challenge,
             audit_log,
-            settings: Settings::from(config),
+            detection_only: config.detection_only,
+            body: BodySettings::default(),
             has_request_body_rules,
             has_response_body_rules,
         })
@@ -155,8 +165,8 @@ impl Waf {
         &self.scheme
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.settings
+    pub fn body_settings(&self) -> &BodySettings {
+        &self.body
     }
 
     pub fn challenge(&self) -> Option<&ChallengeManager> {
@@ -176,6 +186,6 @@ impl Waf {
     /// True when a response body may be withheld or replaced, so the host
     /// must not promise the upstream `Content-Length` to the client.
     pub fn rewrites_response_body(&self) -> bool {
-        self.settings.inspect_response_body && self.has_response_body_rules
+        self.body.inspect_response_body && self.has_response_body_rules
     }
 }
