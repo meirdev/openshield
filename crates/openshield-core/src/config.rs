@@ -1,6 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+/// Parse configuration YAML. The file comes from the operator, so the
+/// parser's input budget is off: a list may hold hundreds of thousands of
+/// items.
+pub fn parse_yaml<T: DeserializeOwned>(yaml: &str) -> Result<T, serde_saphyr::Error> {
+    let mut options = serde_saphyr::Options::default();
+    options.budget = None;
+    serde_saphyr::from_str_with_options(yaml, options)
+}
 
 /// WAF configuration: everything the core needs, and nothing about the
 /// server hosting it. Hosts embed this in their own config (for example with
@@ -358,7 +368,7 @@ impl WafConfig {
 
     /// Parse and validate a configuration from its YAML text.
     pub fn from_yaml(yaml: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let config: WafConfig = serde_yaml::from_str(yaml)?;
+        let config: WafConfig = parse_yaml(yaml)?;
         config.validate()?;
         Ok(config)
     }
@@ -520,7 +530,7 @@ mod tests {
     use super::*;
 
     fn parse(yaml: &str) -> Result<WafConfig, Box<dyn std::error::Error>> {
-        let cfg: WafConfig = serde_yaml::from_str(yaml)?;
+        let cfg: WafConfig = serde_saphyr::from_str(yaml)?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -853,7 +863,7 @@ rulesets:
         let xss = &rs.rules[1];
         let proto = &rs.rules[2];
 
-        let overrides: Overrides = serde_yaml::from_str(
+        let overrides: Overrides = serde_saphyr::from_str(
             r#"
 action: log
 enabled: false

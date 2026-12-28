@@ -282,7 +282,7 @@ mod tests {
     }
 
     fn token_configs(yaml: &str) -> Vec<config::TokenConfig> {
-        serde_yaml::from_str(yaml).expect("token configurations should parse")
+        serde_saphyr::from_str(yaml).expect("token configurations should parse")
     }
 
     fn build(yaml: &str) -> Result<(Scheme, JwtValidator), String> {

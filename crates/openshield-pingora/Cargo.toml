@@ -13,7 +13,7 @@ openshield-core.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
+serde-saphyr.workspace = true
 clap.workspace = true
 pingora.workspace = true
 async-trait.workspace = true
