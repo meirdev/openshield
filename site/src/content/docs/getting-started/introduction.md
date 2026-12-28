@@ -29,11 +29,10 @@ Use these capabilities together in a policy:
 
 - **Transforms** that undo the encodings attackers use, ahead of string, list and regex matching.
 - **JWT validation** against keys you configure, with the token's claims exposed as fields.
-- **Schema validation** of requests against an OpenAPI document, with every violation exposed as fields.
 - **GeoIP**, **IP and string lists**, **per-request scores** and **rate limits** by any combination of fields.
 - **Turnstile challenges** for suspicious clients.
 
-JWT validation, schema validation, and GeoIP populate fields that your rules can use to decide whether to block. Transforms and matching functions are called directly in expressions, so you can combine several signals in one rule.
+JWT validation and GeoIP populate fields that your rules can use to decide whether to block. Transforms and matching functions are called directly in expressions, so you can combine several signals in one rule.
 
 ## Five phases
 
@@ -41,8 +40,8 @@ Use the earliest phase with the data your rule needs:
 
 | Phase              | Runs when                         | What becomes visible                                                                |
 | ------------------ | --------------------------------- | ----------------------------------------------------------------------------------- |
-| `request_headers`  | The request headers arrive        | Client IP, URI, headers, cookies, query arguments, JWT and schema parameter results |
-| `request_body`     | Body inspection finishes          | Raw body, form fields, multipart parts, schema body results                         |
+| `request_headers`  | The request headers arrive        | Client IP, URI, headers, cookies, query arguments, JWT results                      |
+| `request_body`     | Body inspection finishes          | Raw body, form fields, multipart parts                                              |
 | `response_headers` | The upstream's headers arrive     | Response status and headers                                                         |
 | `response_body`    | Response body inspection finishes | Response body                                                                       |
 | `logging`          | The request is complete           | Everything collected during the request                                             |

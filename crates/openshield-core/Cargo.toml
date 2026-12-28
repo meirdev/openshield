@@ -8,7 +8,6 @@ edition.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-openshield-openapi.workspace = true
 wirefilter-engine.workspace = true
 serde.workspace = true
 serde_json.workspace = true

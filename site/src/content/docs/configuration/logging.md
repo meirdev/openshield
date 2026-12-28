@@ -21,7 +21,7 @@ detection_only: false
 
 | Setting              | Default       | Description                                                                                                         |
 | -------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `logging.level`      | `info`        | Level of the process log: `debug`, `info`, `warn`, `error`. `debug` explains why tokens and schemas reject requests |
+| `logging.level`      | `info`        | Level of the process log: `debug`, `info`, `warn`, `error`. `debug` explains why tokens are rejected                 |
 | `logging.format`     | `json`        | Access log format                                                                                                   |
 | `logging.access_log` | `/dev/stdout` | `/dev/stdout`, `/dev/stderr` or a file that is appended to                                                          |
 | `audit_log.path`     | `/dev/stderr` | Same choices. Several processes may share one file: each record is written under a file lock                        |

@@ -2,12 +2,11 @@
 
 A complete configuration that exercises OpenShield's features in front of a small echo application. The same setup is run by the end-to-end test in `crates/openshield-pingora/tests/e2e.rs`.
 
-| File                    | Purpose                                                        |
-| ----------------------- | -------------------------------------------------------------- |
-| `config.yaml`           | Proxy and WAF configuration: lists, scores, JWT, schema, rules |
-| `openapi/petstore.yaml` | The API schema requests under `/api/v1` are checked against    |
-| `upstream.py`           | The protected application: echoes each request as JSON         |
-| `token.py`              | Mints a JWT the `api` token configuration accepts              |
+| File          | Purpose                                                          |
+| ------------- | ---------------------------------------------------------------- |
+| `config.yaml` | Proxy and WAF configuration: lists, a rate limit, JWT, rules     |
+| `upstream.py` | The protected application: echoes each request as JSON           |
+| `token.py`    | Mints a JWT the `api` token configuration accepts                |
 
 ## Run
 
@@ -40,12 +39,9 @@ for i in $(seq 6); do curl -s -o /dev/null -w "%{http_code}\n" -X POST http://12
 curl -i http://127.0.0.1:8080/api/private/profile
 curl -i -H "Authorization: Bearer $(python3 token.py)" http://127.0.0.1:8080/api/private/profile
 
-# Requests under /api/v1 must match the OpenAPI document
-curl -i "http://127.0.0.1:8080/api/v1/pets?limit=10"          # 200
-curl -i "http://127.0.0.1:8080/api/v1/pets?limit=500"         # 400, limit above maximum
-curl -i http://127.0.0.1:8080/api/v1/owners                    # 404, unknown endpoint
-curl -i -H 'Content-Type: application/json' -d '{"name":"Rex","species":"dog"}' http://127.0.0.1:8080/api/v1/pets   # 200
-curl -i -H 'Content-Type: application/json' -d '{"species":"dragon"}' http://127.0.0.1:8080/api/v1/pets              # 400
+# Request bodies are inspected too: signing up as an admin is refused
+curl -i -H 'Content-Type: application/json' -d '{"name":"rex","role":"user"}' http://127.0.0.1:8080/signup    # 200
+curl -i -H 'Content-Type: application/json' -d '{"name":"rex","role":"admin"}' http://127.0.0.1:8080/signup   # 403
 ```
 
 Check a changed configuration without starting the proxy:

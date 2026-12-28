@@ -13,13 +13,14 @@ const examples = [
   expression: >-
     starts_with(http.request.uri.path, "/api/")
     and not is_jwt_valid("api")`, request: 'GET /api/orders · no token', result: '403 · Blocked', link: 'protections/jwt-validation/' },
-  { id: 'schema', label: 'Validate requests', description: 'Check requests against your OpenAPI schema, then choose what to enforce.', code: `# Requires an OpenAPI schema configuration
-- id: invalid-request
+  { id: 'body', label: 'Inspect bodies', description: 'Look inside JSON bodies before they reach your app.', code: `# Inside a root ruleset
+- id: no-admin-signup
+  phase: request_body
   action: block
   expression: >-
-    schema_validation.violated
-  action_parameters:
-    response: {status_code: 400}`, request: 'GET /items?limit=hello · expected integer', result: '400 · Blocked', link: 'protections/schema-validation/' },
+    http.request.uri.path == "/signup"
+    and lookup_json_string(
+      http.request.body.raw, "role") == "admin"`, request: 'POST /signup · {"role": "admin"}', result: '403 · Blocked', link: 'configuration/body-inspection/' },
   { id: 'ratelimit', label: 'Slow down abuse', description: 'Count requests per client. Block the excess.', code: `# Inside a root ruleset
 - id: login-attempts
   action: block
@@ -35,7 +36,7 @@ const examples = [
 const topics = [
   { number: '01', title: 'Configuration', text: 'Listeners, upstreams, TLS, and body inspection. Make it yours.', links: [['Overview', 'configuration/overview/'], ['Proxy settings', 'configuration/proxy/']] },
   { number: '02', title: 'Rules & logic', text: 'Build a policy from expressions, actions, lists, and scores.', links: [['Rulesets', 'rules/rulesets/'], ['Rate limiting', 'rules/rate-limiting/']] },
-  { number: '03', title: 'Protections', text: 'Layer token validation, schema checks, and challenges.', links: [['JWT validation', 'protections/jwt-validation/'], ['Turnstile', 'protections/turnstile-challenges/']] },
+  { number: '03', title: 'Protections', text: 'Layer token validation, GeoIP, and challenges.', links: [['JWT validation', 'protections/jwt-validation/'], ['Turnstile', 'protections/turnstile-challenges/']] },
   { number: '04', title: 'Reference', text: 'Every field and function, ready when you need the details.', links: [['Fields', 'reference/fields/'], ['Functions', 'reference/functions/']] },
   { number: '05', title: 'Operations', text: 'Run, reload, and see exactly what your firewall is doing.', links: [['Running in production', 'operations/running/'], ['Metrics', 'operations/metrics/']] },
   { number: '06', title: 'Request lifecycle', text: 'Five phases, from the first request header to the final log.', links: [['Understand phases', 'rules/phases/'], ['Audit logs', 'operations/logs/']] },
@@ -77,7 +78,7 @@ const hosts = [
           <div class="os-example-explanation"><p>{description}</p><a href={link}>Read the guide <span aria-hidden="true">↗</span></a></div>
         </section>
       ))}
-      <noscript><p class="os-no-script">More examples: <a href="protections/jwt-validation/">JWT validation</a> · <a href="protections/schema-validation/">Schema validation</a></p></noscript>
+      <noscript><p class="os-no-script">More examples: <a href="protections/jwt-validation/">JWT validation</a> · <a href="configuration/body-inspection/">Body inspection</a></p></noscript>
     </div>
   </section>
 

@@ -16,7 +16,6 @@ use crate::firewall::Waf;
 use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, MatchedRule};
 use crate::waf::data::{GeoData, MultipartPartData, RequestData, ResponseData};
 use crate::waf::engine::{self, Phase, RuleAction};
-use crate::waf::schema::SchemaRequest;
 use crate::waf::{lists, populate, scheme};
 
 /// The response a rule asked the host to send in place of the proxied one.
@@ -158,7 +157,6 @@ pub struct Transaction {
     start: Instant,
     ctx: ExecutionContext<'static>,
     request: Option<RequestData>,
-    schema_request: Option<SchemaRequest>,
     req: BodyStream,
     res: BodyStream,
     scores: HashMap<String, i64>,
@@ -180,7 +178,6 @@ impl Transaction {
             start: Instant::now(),
             ctx,
             request: None,
-            schema_request: None,
             req,
             res,
             scores: HashMap::new(),
@@ -213,8 +210,8 @@ impl Transaction {
     }
 
     /// Request-headers phase. Resolves GeoIP when the host did not, populates
-    /// the request fields, runs JWT and schema validation, then evaluates the
-    /// phase's rules.
+    /// the request fields, runs JWT validation, then evaluates the phase's
+    /// rules.
     pub fn request_headers(&mut self, mut request: RequestData) -> Verdict {
         if request.geo.is_none()
             && let (Some(ip), Some(geoip)) = (request.client_ip, self.waf.geoip.as_ref())
@@ -227,10 +224,6 @@ impl Transaction {
         if !waf.jwt.is_empty() {
             let outcomes = waf.jwt.evaluate(&self.ctx);
             populate::jwt_fields(&mut self.ctx, &waf.scheme, &outcomes);
-        }
-        if let Some((schema_request, outcome)) = waf.schemas.check_request(&request) {
-            populate::schema_fields(&mut self.ctx, &waf.scheme, &outcome);
-            self.schema_request = schema_request;
         }
         self.request = Some(request);
 
@@ -556,8 +549,8 @@ impl Transaction {
         BodyVerdict::Block(intervention)
     }
 
-    /// Populate the request-body fields (raw, form, multipart, schema
-    /// violations) from the buffer.
+    /// Populate the request-body fields (raw, form, multipart) from the
+    /// buffer.
     fn finalize_request_body(&mut self) {
         let waf = Arc::clone(&self.waf);
         let content_type = self
@@ -574,12 +567,6 @@ impl Transaction {
             body.truncated,
             content_type.as_deref(),
         );
-        if let Some(request) = &self.schema_request {
-            let violations =
-                waf.schemas
-                    .check_body(request, content_type.as_deref(), &body.buf, body.truncated);
-            populate::schema_body_fields(&mut self.ctx, &waf.scheme, &violations);
-        }
         if let Some(boundary) = content_type
             .as_deref()
             .and_then(|ct| multer::parse_boundary(ct).ok())
