@@ -150,7 +150,7 @@ mod tests {
     use crate::waf::populate::owned_array;
 
     fn scheme() -> Scheme {
-        crate::waf::scheme::build(&[], &["api".to_string(), "partner".to_string()])
+        crate::waf::scheme::build(&["api".to_string(), "partner".to_string()])
     }
 
     fn context(scheme: &Scheme, valid: &[&str], present: &[&str]) -> ExecutionContext<'static> {

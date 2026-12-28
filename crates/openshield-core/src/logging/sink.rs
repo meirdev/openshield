@@ -56,7 +56,6 @@ fn write_locked(file: &mut File, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Arc;
 
     use super::super::{AuditRequest, JsonFormatter};
@@ -68,7 +67,7 @@ mod tests {
             timestamp: "t".into(),
             waf_action: "block".into(),
             waf_matched_rules: Vec::new(),
-            waf_scores: HashMap::new(),
+            waf_score: 0,
             waf_payloads: serde_json::Map::new(),
             request: AuditRequest {
                 client_ip: "1.2.3.4".into(),

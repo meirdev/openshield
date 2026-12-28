@@ -138,7 +138,7 @@ mod tests {
 
     fn populate(outcomes: &[TokenOutcome<'_>]) -> (Scheme, ExecutionContext<'static>) {
         let ids: Vec<String> = outcomes.iter().map(|o| o.id.to_string()).collect();
-        let scheme = crate::waf::scheme::build(&[], &ids);
+        let scheme = crate::waf::scheme::build(&ids);
         let mut ctx = crate::waf::scheme::new_context(&scheme);
         jwt_fields(&mut ctx, &scheme, outcomes);
         (scheme, ctx)

@@ -1,7 +1,6 @@
 mod format;
 mod sink;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub use format::{JsonFormatter, TextFormatter};
@@ -84,8 +83,8 @@ pub struct AuditLogEntry {
     pub timestamp: String,
     pub waf_action: String,
     pub waf_matched_rules: Vec<MatchedRule>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub waf_scores: HashMap<String, i64>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub waf_score: i64,
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub waf_payloads: serde_json::Map<String, serde_json::Value>,
     pub request: AuditRequest,
@@ -122,4 +121,8 @@ pub struct AuditResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     pub body_size: usize,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }

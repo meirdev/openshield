@@ -50,14 +50,8 @@ impl Formatter for TextFormatter {
             .map(|r| format!("{}:{}", r.id, r.action))
             .collect();
         let _ = writeln!(out, "  rules: {}", rules.join(", "));
-        if !entry.waf_scores.is_empty() {
-            let mut scores: Vec<String> = entry
-                .waf_scores
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            scores.sort_unstable();
-            let _ = writeln!(out, "  scores: {}", scores.join(", "));
+        if entry.waf_score != 0 {
+            let _ = writeln!(out, "  score: {}", entry.waf_score);
         }
         for (k, v) in &entry.waf_payloads {
             let _ = writeln!(out, "  payload {k}: {v}");
@@ -116,7 +110,6 @@ fn excerpt(s: &str, max: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use super::super::{AuditRequest, AuditResponse, MatchedRule};
     use super::*;
@@ -136,7 +129,7 @@ mod tests {
                     action: "log".into(),
                 },
             ],
-            waf_scores: HashMap::from([("sqli".to_string(), 10)]),
+            waf_score: 10,
             waf_payloads: serde_json::Map::from_iter([(
                 "http.request.uri.path".to_string(),
                 serde_json::Value::String("/admin".into()),
@@ -173,7 +166,7 @@ mod tests {
             text,
             "2026-10-25T10:00:00.000Z [7f3c] block 10.0.0.1 example.com \"POST /admin?x=1 HTTP/1.1\" -> 418\n\
              \x20 rules: admin:block, 942100:log\n\
-             \x20 scores: sqli=10\n\
+             \x20 score: 10\n\
              \x20 payload http.request.uri.path: \"/admin\"\n\
              \x20 > content-type: text/plain\n\
              \x20 > user-agent: curl\n\
@@ -188,7 +181,7 @@ mod tests {
     #[test]
     fn empty_parts_are_omitted() {
         let mut e = entry();
-        e.waf_scores.clear();
+        e.waf_score = 0;
         e.waf_payloads.clear();
         e.request.query.clear();
         e.request.body = None;

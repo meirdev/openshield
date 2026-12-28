@@ -4,7 +4,6 @@
 //! method, and acts on the returned verdict. All WAF state for the request
 //! (field values, scores, matched rules, buffered bodies) lives here.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -15,7 +14,7 @@ use crate::config::BodyLimitAction;
 use crate::firewall::Waf;
 use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, MatchedRule};
 use crate::waf::data::{GeoData, MultipartPartData, RequestData, ResponseData};
-use crate::waf::engine::{self, Phase, RuleAction};
+use crate::waf::engine::{Phase, RuleAction};
 use crate::waf::{lists, populate, scheme};
 
 /// The response a rule asked the host to send in place of the proxied one.
@@ -159,7 +158,7 @@ pub struct Transaction {
     request: Option<RequestData>,
     req: BodyStream,
     res: BodyStream,
-    scores: HashMap<String, i64>,
+    score: i64,
     matched_rules: Vec<(String, String)>, // (rule_id, action)
     payloads: serde_json::Map<String, serde_json::Value>,
     action: String,
@@ -180,7 +179,7 @@ impl Transaction {
             request: None,
             req,
             res,
-            scores: HashMap::new(),
+            score: 0,
             matched_rules: Vec::new(),
             payloads: serde_json::Map::new(),
             action: "pass".into(),
@@ -474,7 +473,7 @@ impl Transaction {
                 .into_iter()
                 .map(|(id, action)| MatchedRule { id, action })
                 .collect(),
-            waf_scores: std::mem::take(&mut self.scores),
+            waf_score: self.score,
             waf_payloads: std::mem::take(&mut self.payloads),
             request: AuditRequest {
                 client_ip,
@@ -498,11 +497,10 @@ impl Transaction {
     /// the outcome is recorded but reported as no match.
     fn evaluate(&mut self, phase: &Phase) -> RuleAction {
         let waf = Arc::clone(&self.waf);
-        engine::sync_scores(&mut self.ctx, &waf.scheme, &self.scores);
         let action = waf.engine.evaluate(
             phase,
-            &self.ctx,
-            &mut self.scores,
+            &mut self.ctx,
+            &mut self.score,
             &mut self.matched_rules,
             &mut self.payloads,
         );

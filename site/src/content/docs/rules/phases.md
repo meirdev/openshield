@@ -19,7 +19,7 @@ A block in a request phase sends the rule's response instead of forwarding the r
 
 Although the table describes effects supported by the supplied hosts, a terminal action (`block`, `allow`, or `challenge`) stops phase evaluation even where its verdict is ignored. For that reason, use `log` or `score` to observe traffic in response-header and logging phases, and place challenges in `request_headers`.
 
-Body phases evaluate at end of stream or when partial processing reaches the inspection limit; they do not necessarily see the entire body. `request_body` also runs for requests without a body, which matters for [scores](../scores/). See [Body inspection](../../configuration/body-inspection/) for buffering and truncation.
+Body phases evaluate at end of stream or when partial processing reaches the inspection limit; they do not necessarily see the entire body. `request_body` also runs for requests without a body, which matters for [scores](../scores/) built from header rules. See [Body inspection](../../configuration/body-inspection/) for buffering and truncation.
 
 A request blocked in `request_headers` does not proceed through the upstream phases. The logging phase can still record it, but fields from phases that never ran will not be available.
 
@@ -27,4 +27,4 @@ A request blocked in `request_headers` does not proceed through the upstream pha
 
 Choose the earliest phase that has the data a rule needs. A header-phase block avoids sending the request upstream, while rules that inspect the body or form fields must wait for `request_body`.
 
-Rules that read [scores](../scores/) also need a later phase than the rules that increment them, because score fields refresh between phases. Use `logging` for decisions that only contribute to the audit record, after the response has been handled.
+A rule that reads the [score](../scores/) sees only increments from rules that ran before it, in the same phase or an earlier one. Use `logging` for decisions that only contribute to the audit record, after the response has been handled.

@@ -80,6 +80,6 @@ Available from `response_headers`; the body from `response_body`.
 
 | Field                                       | Type                | From                                                                                                |
 | ------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------- |
-| `score.{name}`                              | Integer             | A declared [score](../../rules/scores/); starts at zero and is refreshed at the start of each phase |
+| `waf.score`                                 | Integer             | The request's [score](../../rules/scores/); zero until a `score` rule matches                       |
 | `http.request.jwt.claims.{iss,sub,aud,jti}` | Map<Array<String>>  | [JWT validation](../../protections/jwt-validation/#claims), keyed by configuration                  |
 | `http.request.jwt.claims.{iat,nbf}.sec`     | Map<Array<Integer>> |                                                                                                     |

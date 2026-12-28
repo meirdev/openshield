@@ -12,7 +12,7 @@ A rule's action determines what happens when its expression matches. The availab
 | `block`     | Stop the request and send a response; `403` with an empty body by default                     |
 | `allow`     | Skip the remaining rules of the current phase                                                 |
 | `log`       | Record the match in the audit log and continue                                                |
-| `score`     | Add to [scores](../scores/) and continue                                                      |
+| `score`     | Add to the request's [score](../scores/) and continue                                         |
 | `challenge` | Require a [Turnstile verification](../../protections/turnstile-challenges/) before forwarding |
 | `execute`   | Run a custom or managed [ruleset](../rulesets/#executing-a-ruleset)                           |
 
@@ -40,12 +40,10 @@ Use a valid HTTP status code in a request phase. In `response_body`, only `conte
   action: score
   expression: 'any(url_decode(http.request.uri.args.values[*])[*] contains "../")'
   action_parameters:
-    scores:
-      - name: suspicious
-        increment: 10
+    increment: 10
 ```
 
-Each `name` must be declared in the top-level `scores` list. `increment` defaults to `1` and may be negative.
+`increment` is required and is added to `waf.score`; it may be negative.
 
 ## Allow
 

@@ -33,9 +33,6 @@ pub struct WafConfig {
     pub geoip: Option<GeoIpConfig>,
 
     #[serde(default)]
-    pub scores: Vec<String>,
-
-    #[serde(default)]
     pub lists: Vec<ListConfig>,
 
     #[serde(default)]
@@ -189,8 +186,9 @@ pub enum BodyLimitAction {
 pub struct ActionParameters {
     #[serde(default)]
     pub response: Option<BlockResponse>,
+    /// `score` only: added to `waf.score`; may be negative.
     #[serde(default)]
-    pub scores: Vec<ScoreAction>,
+    pub increment: Option<i64>,
     /// `execute` only: name of the ruleset to run.
     #[serde(default)]
     pub id: Option<String>,
@@ -278,13 +276,6 @@ pub struct BlockResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ScoreAction {
-    pub name: String,
-    #[serde(default = "default_increment")]
-    pub increment: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct ChallengeConfig {
     pub turnstile_site_key: String,
     pub turnstile_secret_key: String,
@@ -338,9 +329,6 @@ fn default_phase() -> Phase {
 }
 fn default_status_code() -> u16 {
     403
-}
-fn default_increment() -> i64 {
-    1
 }
 
 impl WafConfig {
@@ -437,18 +425,14 @@ impl WafConfig {
             )
             .into()),
             Action::Score => {
-                let has_scores = rule
+                let has_increment = rule
                     .action_parameters
                     .as_ref()
-                    .is_some_and(|p| !p.scores.is_empty());
-                if has_scores {
+                    .is_some_and(|p| p.increment.is_some());
+                if has_increment {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "rule '{}' has action 'score' but no score parameters",
-                        rule.id
-                    )
-                    .into())
+                    Err(format!("rule '{}' has action 'score' but no increment", rule.id).into())
                 }
             }
             Action::Execute => Err(format!(
@@ -530,7 +514,6 @@ mod tests {
     }
 
     const BASE: &str = r#"
-scores: [sqli]
 rulesets:
   - name: crs
     description: OWASP Core Rule Set
@@ -813,14 +796,14 @@ rulesets:
     }
 
     #[test]
-    fn override_to_score_validates_score_parameters() {
-        // 942100 has no score parameters, so overriding it to `score` is
+    fn override_to_score_requires_increment() {
+        // 942100 has no increment, so overriding it to `score` is
         // invalid.
         let err = parse(&with_execute(
             "overrides:\n  rules: [{id: \"942100\", action: score}]",
         ))
         .unwrap_err();
-        assert!(err.to_string().contains("no score parameters"), "{err}");
+        assert!(err.to_string().contains("no increment"), "{err}");
 
         // ...unless that rule is disabled by the same overrides.
         parse(&with_execute(
