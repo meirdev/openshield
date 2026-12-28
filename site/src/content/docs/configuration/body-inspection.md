@@ -32,7 +32,7 @@ With `reject`, an oversized request receives `413`. An oversized response instea
     response: { status_code: 413, content: "request body too large" }
 ```
 
-Because this is a rule, an earlier terminal match can skip it, and detection-only mode disables its enforcement. For an upload limit that applies independently of WAF rules, use a host setting such as nginx's `client_max_body_size`.
+Because this is a rule, an earlier terminal match can skip it, and detection-only mode disables its enforcement. For an upload limit that applies independently of WAF rules, enforce it in front of the proxy, for example at the load balancer.
 
 ## Body sizes and truncation
 
@@ -42,4 +42,4 @@ The `.raw` fields contain the retained bytes, and `.truncated` indicates whether
 
 Alongside `http.request.body.raw`, parsed URL-encoded forms populate `http.request.body.form`, while multipart forms populate `http.request.body.multipart` and its metadata. These parsed fields may be incomplete if the buffer was truncated.
 
-The `request_body` phase also runs for requests without a body, allowing it to check [scores](../../rules/scores/) accumulated from headers. See [Phases](../../rules/phases/) for execution order and [nginx buffering](../../hosts/nginx-module/#what-runs-where) for the module's handling of request bodies.
+The `request_body` phase also runs for requests without a body, allowing it to check [scores](../../rules/scores/) accumulated from headers. See [Phases](../../rules/phases/) for execution order.

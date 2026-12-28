@@ -33,7 +33,7 @@ Use the running service's configuration path and `pid_file` in this command. Aft
 
 **There is no readiness check before the old process is signaled**, so a failed replacement is not guaranteed to leave the old process serving. Validate first, keep listener and upgrade-socket settings consistent across the handoff, and check startup logs to confirm that the new process accepts requests.
 
-Because the replacement is a new process, its rate-limit counters start from zero. This procedure applies to the standalone proxy; the nginx module uses `nginx -t` followed by `nginx -s reload`.
+Because the replacement is a new process, its rate-limit counters start from zero.
 
 ## Debug
 

@@ -39,6 +39,4 @@ Only requests that reach the rule and match its expression count toward the limi
 
 The proxy uses Pingora's count-min-sketch estimator, shared across threads in one process. A [reload](../../operations/running/#reload) starts a new process and resets those counts.
 
-The [nginx module](../../hosts/nginx-module/) instead stores per-key window estimates in shared memory, allowing counts to survive reloads when the zone size stays the same. Changing a rule's period resets its counter. If the zone fills and no entries can be reclaimed, the module allows the request and logs a warning.
-
-Both stores provide estimates for traffic control rather than exact billing counts, and neither shares them across independent instances.
+These are estimates for traffic control rather than exact billing counts, and they are not shared across independent instances.

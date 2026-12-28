@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-The **access log** records the HTTP outcome for each request and belongs to the host. The **audit log** records requests with at least one logging-enabled rule match and is written by the WAF, with the same format under the proxy and nginx.
+The **access log** records the HTTP outcome for each request and belongs to the host. The **audit log** records requests with at least one logging-enabled rule match and is written by the WAF.
 
 ```yaml
 logging: # the proxy's

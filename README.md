@@ -8,7 +8,6 @@ OpenShield is a reverse proxy and Web Application Firewall (WAF) built on [Cloud
 
 - `crates/openshield-core`: the WAF engine as a library. A host builds a `Waf` from the config, starts a `Transaction` per request, feeds it headers and body chunks phase by phase, and acts on the verdicts it returns.
 - `crates/openshield-pingora`: the `openshield` reverse-proxy binary built on Pingora, which drives the core.
-- `crates/openshield-nginx`: the same WAF as an nginx dynamic module.
 
 ## Features
 

@@ -3,14 +3,6 @@ resolver = "3"
 members = [
     "crates/openshield-core",
     "crates/openshield-pingora",
-    "crates/openshield-nginx",
-]
-# The nginx module needs an nginx build (or the `vendored` feature plus
-# libclang), so plain `cargo build` and `cargo test` leave it out. Build it
-# with `-p openshield-nginx`.
-default-members = [
-    "crates/openshield-core",
-    "crates/openshield-pingora",
 ]
 
 [workspace.package]
@@ -62,5 +54,3 @@ jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_
 aws-lc-rs = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 criterion = "0.8"
-ngx = { version = "0.5.1", default-features = false, features = ["std"] }
-nginx-sys = "0.5.0"

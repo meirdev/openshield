@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-These keys configure the `openshield` binary. The [nginx module](../../hosts/nginx-module/) does not read them; nginx's own directives play their role.
+These keys configure the `openshield` binary.
 
 | Setting                   | Default                        | Description                                                                                                       |
 | ------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |

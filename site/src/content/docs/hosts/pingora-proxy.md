@@ -23,4 +23,4 @@ When `request_body` rules are configured, the proxy holds body data until end of
 
 During a [graceful reload](../../operations/running/#reload), a replacement process takes over the listening sockets. Validate the configuration first, since the handoff does not check whether the replacement is ready before signaling the old process.
 
-Its settings are the [proxy settings](../../configuration/proxy/). Everything else in the file is the WAF configuration, which the [nginx module](../nginx-module/) reads unchanged.
+Its settings are the [proxy settings](../../configuration/proxy/). Everything else in the file is the WAF configuration.
