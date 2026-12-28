@@ -68,6 +68,14 @@ impl Waf {
         self.audit_log.add_sink(sink);
     }
 
+    /// Look up the client's location and network for requests whose
+    /// [`RequestData`](crate::waf::data::RequestData) arrives without `geo`.
+    /// A host that already knows them, for example from a CDN header, fills
+    /// `geo` itself instead.
+    pub fn set_geoip(&mut self, geoip: GeoIp) {
+        self.geoip = Some(geoip);
+    }
+
     /// Replace the default body settings (1 MiB each way, response bodies
     /// not inspected).
     pub fn set_body_settings(&mut self, body: BodySettings) {
@@ -85,19 +93,6 @@ impl Waf {
         config: &WafConfig,
         store: Arc<dyn RateLimitStore>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let geoip = match config.geoip.as_ref() {
-            Some(geo_cfg) => {
-                let g = GeoIp::open(&geo_cfg.city_mmdb, &geo_cfg.asn_mmdb)
-                    .map_err(|e| format!("failed to open MaxMind databases: {e}"))?;
-                info!(
-                    "GeoIP loaded: city={:?}, asn={:?}",
-                    geo_cfg.city_mmdb, geo_cfg.asn_mmdb
-                );
-                Some(g)
-            }
-            None => None,
-        };
-
         let scheme = scheme::build(&config.token_ids());
         info!("WAF scheme: {} fields", scheme.field_count());
 
@@ -146,7 +141,7 @@ impl Waf {
             engine,
             jwt,
             lists,
-            geoip,
+            geoip: None,
             challenge,
             audit_log,
             detection_only: config.detection_only,

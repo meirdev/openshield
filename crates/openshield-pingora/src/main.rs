@@ -12,6 +12,7 @@ use clap::Parser;
 use config::ServerConfig;
 use log::{error, info};
 use openshield_core::Waf;
+use openshield_core::geoip::GeoIp;
 use pingora::prelude::*;
 use pingora::proxy::http_proxy_service;
 use pingora::server::configuration::Opt as PingoraOpt;
@@ -69,16 +70,30 @@ fn main() {
     .init();
     info!("Config loaded from {:?}", cli.config);
 
-    let waf = match Waf::from_config(&config.waf) {
-        Ok(mut waf) => {
-            waf.set_body_settings(config.body.clone());
-            Arc::new(waf)
-        }
+    let mut waf = match Waf::from_config(&config.waf) {
+        Ok(waf) => waf,
         Err(e) => {
             error!("Failed to initialize WAF: {}", e);
             std::process::exit(1);
         }
     };
+    waf.set_body_settings(config.body.clone());
+    if let Some(geo) = &config.geoip {
+        match GeoIp::open(&geo.city_mmdb, &geo.asn_mmdb) {
+            Ok(geoip) => {
+                info!(
+                    "GeoIP loaded: city={:?}, asn={:?}",
+                    geo.city_mmdb, geo.asn_mmdb
+                );
+                waf.set_geoip(geoip);
+            }
+            Err(e) => {
+                error!("Failed to open MaxMind databases: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+    let waf = Arc::new(waf);
 
     // Access log
     let access_log =

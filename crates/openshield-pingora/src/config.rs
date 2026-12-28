@@ -55,6 +55,9 @@ pub struct ServerConfig {
 
     #[serde(default)]
     pub metrics: Option<MetricsConfig>,
+.
+    #[serde(default)]
+    pub geoip: Option<GeoIpConfig>,
 
     /// How much of each body the proxy holds for the WAF to inspect.
     #[serde(flatten)]
@@ -62,6 +65,12 @@ pub struct ServerConfig {
 
     #[serde(flatten)]
     pub waf: WafConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GeoIpConfig {
+    pub city_mmdb: PathBuf,
+    pub asn_mmdb: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -132,6 +141,7 @@ metrics: {listen: "0.0.0.0:9100"}
 detection_only: true
 max_request_body_buffer: 4096
 log_payloads: true
+geoip: {city_mmdb: city.mmdb, asn_mmdb: asn.mmdb}
 lists:
   - {name: admins, kind: ip, items: [{ip: 10.0.0.0/8}]}
 rulesets:
@@ -161,6 +171,9 @@ rulesets:
         assert_eq!(cfg.body.max_request_body_buffer, 4096);
         assert_eq!(cfg.body.max_response_body_buffer, 1_048_576);
         assert!(!cfg.body.inspect_response_body);
+        let geoip = cfg.geoip.unwrap();
+        assert_eq!(geoip.city_mmdb, PathBuf::from("city.mmdb"));
+        assert_eq!(geoip.asn_mmdb, PathBuf::from("asn.mmdb"));
         assert!(cfg.waf.log_payloads);
         assert_eq!(cfg.waf.lists.len(), 1);
         assert_eq!(cfg.waf.rulesets[0].rules[0].id, "r1");
