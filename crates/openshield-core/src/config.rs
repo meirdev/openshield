@@ -25,9 +25,6 @@ pub struct WafConfig {
     pub log_payloads: bool,
 
     #[serde(default)]
-    pub geoip: Option<GeoIpConfig>,
-
-    #[serde(default)]
     pub lists: Vec<ListConfig>,
 
     #[serde(default)]
@@ -80,12 +77,6 @@ pub enum RulesetKind {
     #[default]
     Custom,
     Managed,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct GeoIpConfig {
-    pub city_mmdb: PathBuf,
-    pub asn_mmdb: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]

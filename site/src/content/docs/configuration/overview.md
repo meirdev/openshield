@@ -7,8 +7,8 @@ sidebar:
 
 OpenShield reads one YAML file, `config.yaml` or the file given with `-c`. Two groups of keys live in it:
 
-- **Server keys** belong to the host: where to listen, where the application is, TLS, worker threads, how much of each body to hold for inspection, logs and metrics. See [proxy settings](../proxy/).
-- **WAF keys** describe what to inspect and how: the audit log, lists, GeoIP, challenges, token configurations and rulesets. They are the same in every host.
+- **Server keys** belong to the host: where to listen, where the application is, TLS, worker threads, GeoIP databases, how much of each body to hold for inspection, logs and metrics. See [proxy settings](../proxy/).
+- **WAF keys** describe what to inspect and how: the audit log, lists, challenges, token configurations and rulesets. They are the same in every host.
 
 ```yaml
 # Server

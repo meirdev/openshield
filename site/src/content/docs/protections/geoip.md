@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-Configure both MaxMind databases to populate the available `ip.src.*` fields for each client address:
+Configure both MaxMind databases in the proxy to populate the available `ip.src.*` fields for each client address:
 
 ```yaml
 geoip:
@@ -30,5 +30,7 @@ ip.src.asnum in {16509 14618} and not is_jwt_valid("api")
 ```
 
 When a database cannot resolve an address, as is common for private and loopback addresses, its fields remain absent. Equality checks on those fields return false, while `!=` can return true, so account for missing results in your rules. Updated databases take effect at startup or after a [reload](../../operations/running/#reload).
+
+`geoip` is a server key: the location of a client depends on which address the host treats as the client, and a host may already know it, for example from a CDN header. When embedding the [library](../../hosts/library/), open the databases with `GeoIp::open` and pass them to `Waf::set_geoip`, or fill `RequestData.geo` yourself; the core looks an address up only when `geo` is empty.
 
 The standalone proxy looks up its immediate TCP peer, not an incoming `X-Forwarded-For` value. See [Client addresses](../../configuration/proxy/#client-addresses-and-forwarded-headers) when deploying behind another proxy.
