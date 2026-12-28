@@ -1,10 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use ip_network::IpNetwork;
 use ip_network_table::IpNetworkTable;
 use serde::{Deserialize, Serialize};
 use wirefilter_engine::{LhsValue, ListDefinition, ListMatcher, Type};
+
+/// Parse a list item: a CIDR, or a bare address meaning just that address.
+pub fn parse_network(s: &str) -> Result<IpNetwork, String> {
+    let parsed = match s.parse::<IpAddr>() {
+        Ok(addr) => {
+            let prefix = if addr.is_ipv4() { 32 } else { 128 };
+            IpNetwork::new(addr, prefix).map_err(|e| e.to_string())
+        }
+        Err(_) => s.parse::<IpNetwork>().map_err(|e| e.to_string()),
+    };
+    parsed.map_err(|e| format!("invalid IP or CIDR '{s}': {e}"))
+}
 
 #[derive(Debug)]
 pub struct IpListDefinition;
@@ -20,61 +33,34 @@ impl ListDefinition for IpListDefinition {
     }
 
     fn new_matcher(&self) -> Box<dyn ListMatcher> {
-        Box::new(IpListMatcher::new())
+        Box::new(IpListMatcher::default())
     }
 }
 
+/// IP lists by name. The tables sit behind an `Arc`, so installing the
+/// matcher in a request's context does not copy them.
+#[derive(Clone, Default)]
 pub struct IpListMatcher {
-    raw: HashMap<String, Vec<String>>,
-    tables: Arc<HashMap<String, IpNetworkTable<()>>>,
+    /// The networks as configured, for comparison and serialization.
+    spec: Arc<BTreeMap<String, BTreeSet<IpNetwork>>>,
+    tables: Arc<BTreeMap<String, IpNetworkTable<()>>>,
 }
 
 impl IpListMatcher {
-    pub fn new() -> Self {
+    pub fn new(lists: BTreeMap<String, BTreeSet<IpNetwork>>) -> Self {
+        let tables = lists
+            .iter()
+            .map(|(name, networks)| {
+                let mut table = IpNetworkTable::new();
+                for network in networks {
+                    table.insert(*network, ());
+                }
+                (name.clone(), table)
+            })
+            .collect();
         Self {
-            raw: HashMap::new(),
-            tables: Arc::new(HashMap::new()),
-        }
-    }
-
-    pub fn add_list(&mut self, name: &str, cidrs: &[&str]) {
-        let mut table = IpNetworkTable::new();
-        for cidr in cidrs {
-            match cidr.parse::<IpNetwork>() {
-                Ok(network) => {
-                    table.insert(network, ());
-                }
-                Err(e) => {
-                    log::error!("IP list '{}': invalid CIDR '{}': {}", name, cidr, e);
-                }
-            }
-        }
-        self.raw.insert(
-            name.to_string(),
-            cidrs.iter().map(|s| s.to_string()).collect(),
-        );
-        // Rebuild the Arc'd tables map
-        let mut tables = HashMap::new();
-        for (n, raw_cidrs) in &self.raw {
-            let mut t = IpNetworkTable::new();
-            for cidr in raw_cidrs {
-                if let Ok(network) = cidr.parse::<IpNetwork>() {
-                    t.insert(network, ());
-                }
-            }
-            tables.insert(n.clone(), t);
-        }
-        self.tables = Arc::new(tables);
-    }
-}
-
-impl Clone for IpListMatcher {
-    fn clone(&self) -> Self {
-        // Arc clone for tables — O(1), no data copied
-        // raw is only used during construction, not per-request
-        Self {
-            raw: self.raw.clone(),
-            tables: Arc::clone(&self.tables),
+            spec: Arc::new(lists),
+            tables: Arc::new(tables),
         }
     }
 }
@@ -82,40 +68,48 @@ impl Clone for IpListMatcher {
 impl std::fmt::Debug for IpListMatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IpListMatcher")
-            .field("lists", &self.raw)
+            .field("lists", &self.spec)
             .finish()
     }
 }
 
 impl PartialEq for IpListMatcher {
     fn eq(&self, other: &Self) -> bool {
-        self.raw == other.raw
+        self.spec == other.spec
     }
 }
 
 impl Serialize for IpListMatcher {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.raw.serialize(serializer)
+        let as_strings: BTreeMap<&str, Vec<String>> = self
+            .spec
+            .iter()
+            .map(|(name, networks)| {
+                (
+                    name.as_str(),
+                    networks.iter().map(|n| n.to_string()).collect(),
+                )
+            })
+            .collect();
+        as_strings.serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for IpListMatcher {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw: HashMap<String, Vec<String>> = HashMap::deserialize(deserializer)?;
-        let mut tables = HashMap::new();
-        for (name, cidrs) in &raw {
-            let mut table = IpNetworkTable::new();
-            for cidr in cidrs {
-                if let Ok(network) = cidr.parse::<IpNetwork>() {
-                    table.insert(network, ());
-                }
-            }
-            tables.insert(name.clone(), table);
-        }
-        Ok(Self {
-            raw,
-            tables: Arc::new(tables),
-        })
+        let raw = BTreeMap::<String, Vec<String>>::deserialize(deserializer)?;
+        let lists = raw
+            .into_iter()
+            .map(|(name, items)| {
+                let networks = items
+                    .iter()
+                    .map(|s| parse_network(s))
+                    .collect::<Result<_, _>>()?;
+                Ok((name, networks))
+            })
+            .collect::<Result<_, String>>()
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self::new(lists))
     }
 }
 
@@ -131,7 +125,29 @@ impl ListMatcher for IpListMatcher {
     }
 
     fn clear(&mut self) {
-        self.raw.clear();
-        self.tables = Arc::new(HashMap::new());
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_network;
+
+    #[test]
+    fn items_are_addresses_or_cidrs() {
+        assert_eq!(
+            parse_network("198.51.100.7").unwrap().to_string(),
+            "198.51.100.7/32"
+        );
+        assert_eq!(
+            parse_network("2001:db8::1").unwrap().to_string(),
+            "2001:db8::1/128"
+        );
+        assert_eq!(
+            parse_network("203.0.113.0/24").unwrap().to_string(),
+            "203.0.113.0/24"
+        );
+        assert!(parse_network("10.0.0.1/8").is_err(), "host bits set");
+        assert!(parse_network("not-an-ip").is_err());
     }
 }

@@ -14,7 +14,7 @@ use crate::logging::{AuditLog, AuditSink};
 use crate::transaction::Transaction;
 use crate::waf::engine::{Engine, Phase};
 use crate::waf::jwt::JwtValidator;
-use crate::waf::lists::{self, BytesListMatcher, IpListMatcher};
+use crate::waf::lists::Lists;
 use crate::waf::ratelimit::{MemoryStore, RateLimitManager, RateLimitStore};
 use crate::waf::scheme;
 
@@ -51,8 +51,7 @@ pub struct Waf {
     pub(crate) scheme: Scheme,
     pub(crate) engine: Engine,
     pub(crate) jwt: JwtValidator,
-    pub(crate) ip_lists: IpListMatcher,
-    pub(crate) bytes_lists: BytesListMatcher,
+    pub(crate) lists: Lists,
     pub(crate) geoip: Option<GeoIp>,
     pub(crate) challenge: Option<ChallengeManager>,
     pub(crate) audit_log: AuditLog,
@@ -106,8 +105,8 @@ impl Waf {
             );
         }
 
-        let (ip_lists, bytes_lists) = lists::build_from_config(&config.lists)
-            .map_err(|e| format!("failed to load lists: {e}"))?;
+        let lists =
+            Lists::from_config(&config.lists).map_err(|e| format!("failed to load lists: {e}"))?;
 
         let challenge = config.challenge.as_ref().map(|cfg| {
             info!("Challenge page enabled (Turnstile)");
@@ -137,8 +136,7 @@ impl Waf {
             scheme,
             engine,
             jwt,
-            ip_lists,
-            bytes_lists,
+            lists,
             geoip,
             challenge,
             audit_log,

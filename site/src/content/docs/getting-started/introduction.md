@@ -29,7 +29,7 @@ Use these capabilities together in a policy:
 
 - **Transforms** that undo the encodings attackers use, ahead of string, list and regex matching.
 - **JWT validation** against keys you configure, with the token's claims exposed as fields.
-- **GeoIP**, **IP and string lists**, **per-request scores** and **rate limits** by any combination of fields.
+- **GeoIP**, **IP and ASN lists**, **per-request scores** and **rate limits** by any combination of fields.
 - **Turnstile challenges** for suspicious clients.
 
 JWT validation and GeoIP populate fields that your rules can use to decide whether to block. Transforms and matching functions are called directly in expressions, so you can combine several signals in one rule.

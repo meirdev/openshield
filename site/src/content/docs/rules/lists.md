@@ -1,6 +1,6 @@
 ---
 title: Lists
-description: "Named sets of IP ranges or strings, referenced from expressions with $name."
+description: "Named sets of IP ranges or autonomous system numbers, referenced from expressions with $name."
 sidebar:
   order: 5
 ---
@@ -11,27 +11,29 @@ Define lists at the top level and reference them with `$name`:
 lists:
   - name: office
     kind: ip
-    items: ["203.0.113.0/24", "2001:db8::/32", "198.51.100.7"]
-  - name: blocked_ua
-    kind: string
-    items: ["sqlmap", "nikto"]
-  - name: scanner_ua
-    kind: substring
-    items: ["sqlmap", "nikto", "nmap"]
+    items:
+      - { ip: 203.0.113.0/24, comment: "HQ" }
+      - { ip: "2001:db8::/32" }
+      - { ip: 198.51.100.7, comment: "VPN gateway" }
+  - name: hosting
+    kind: asn
+    items:
+      - { asn: 16509, comment: "Amazon" }
+      - { asn: 14061 }
 ```
 
 ```text
 ip.src in $office
-http.user_agent in $blocked_ua
-http.user_agent in $scanner_ua
+ip.src.asnum in $hosting
 ```
 
-| `kind`      | Matches when                                                    |
-| ----------- | --------------------------------------------------------------- |
-| `ip`        | The address equals an item or lies inside one of the CIDRs      |
-| `string`    | The whole value equals an item, case-sensitively                |
-| `substring` | Any item occurs anywhere in the value, ASCII case-insensitively |
+| `kind` | Item                                 | Matches when                                                   |
+| ------ | ------------------------------------ | -------------------------------------------------------------- |
+| `ip`   | `{ ip: string, comment?: string }`   | The address equals an item or lies inside one of the CIDRs     |
+| `asn`  | `{ asn: integer, comment?: string }` | The number equals an item, typically matched on `ip.src.asnum` |
 
-Names are unique and `kind` is required; a misspelled kind is a configuration error. Lists are compiled at startup and shared across requests. Substring lists use an Aho-Corasick matcher rather than checking each item separately, but matching still has a cost, and larger lists require more memory and startup work.
+`comment` is for the people who maintain the list; the WAF ignores it. Names are unique and `kind` is required. An item that does not fit its kind, such as a bare string, an `asn` in an `ip` list, a CIDR with host bits set like `10.0.0.1/8`, or a negative ASN, is a configuration error.
 
-For example, `sqlmap/1.7` matches `scanner_ua` but not `blocked_ua`: the first list looks for substrings, while the second requires the entire value to equal an item. To change a list, update the configuration and reload the host.
+`ip.src.asnum` comes from [GeoIP](../../protections/geoip/), so ASN lists need an ASN database configured. Lists are compiled at startup and shared across requests. To change a list, update the configuration and reload the host.
+
+To match strings, write the values in the expression instead, for example `http.user_agent matches r"(?i)sqlmap|nikto"` or `http.host in {"a.example" "b.example"}`.
