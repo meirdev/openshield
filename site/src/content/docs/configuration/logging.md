@@ -5,17 +5,17 @@ sidebar:
   order: 4
 ---
 
-The **access log** records the HTTP outcome for each request and belongs to the host. The **audit log** records requests with at least one logging-enabled rule match and is written by the WAF.
+The **access log** records the HTTP outcome for each request and belongs to the host. The **audit log** records requests with at least one logging-enabled rule match. The WAF builds each record; where it is written is a server setting.
 
 ```yaml
 logging: # the proxy's
   level: info # process log level; RUST_LOG overrides it
   format: json # json or text
   access_log: /dev/stdout
-audit_log: # the WAF's
+audit_log: # the proxy's: where the WAF's records go
   path: /dev/stderr
   format: json # json or text
-log_payloads: false
+log_payloads: false # the WAF's
 detection_only: false
 ```
 
@@ -30,6 +30,8 @@ detection_only: false
 | `detection_only`     | `false`       | Record rule decisions without enforcing their block or challenge outcomes                                           |
 
 What the records contain, and the text formats, are described under [Logs](../../operations/logs/).
+
+When embedding the [library](../../hosts/library/), the WAF writes no audit log until you add a sink with `Waf::add_audit_sink`, such as `FileSink::from_config` or your own `AuditSink`. Without a sink, audit records are not built at all.
 
 ## Per rule
 

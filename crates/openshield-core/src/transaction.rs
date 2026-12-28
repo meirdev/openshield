@@ -425,7 +425,7 @@ impl Transaction {
                 .collect(),
         };
 
-        if self.matched_rules.is_empty() {
+        if self.matched_rules.is_empty() || self.waf.audit_log.is_empty() {
             return summary;
         }
 

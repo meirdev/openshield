@@ -19,6 +19,11 @@ enum Target {
 }
 
 impl FileSink {
+    /// Open the file a host's audit log configuration names.
+    pub fn from_config(config: &super::AuditLogConfig) -> io::Result<Self> {
+        Self::open(&config.path, config.format.formatter())
+    }
+
     pub fn open(path: &Path, formatter: Box<dyn Formatter>) -> io::Result<Self> {
         let target = match path.to_str() {
             Some("/dev/stdout") => Target::Stdout,
