@@ -7,8 +7,8 @@ sidebar:
 
 OpenShield reads one YAML file, `config.yaml` or the file given with `-c`. Two groups of keys live in it:
 
-- **Server keys** belong to the host: where to listen, where the application is, TLS, worker threads, GeoIP databases, how much of each body to hold for inspection, where logs go, and metrics. See [proxy settings](../proxy/).
-- **WAF keys** describe what to inspect and how: lists, challenges, token configurations and rulesets. They are the same in every host.
+- **Server keys** belong to the host: where to listen, where the application is, TLS, which proxies to trust, worker threads, GeoIP databases, how much of each body to hold for inspection, where logs go, and metrics. See [proxy settings](../proxy/).
+- **WAF keys** describe what to inspect and how: lists, token configurations and rulesets. They are the same in every host.
 
 ```yaml
 # Server
@@ -42,14 +42,14 @@ The proxy needs only `listen` and `upstream` to start forwarding traffic. To enf
 
 Relative file paths resolve from the process's working directory. For example, when OpenShield starts in `/srv/app`, `city_mmdb: ./GeoLite2-City.mmdb` resolves there even if the configuration is in `/etc/openshield`. Use absolute paths or a fixed working directory to keep this predictable.
 
-Before starting, run `openshield --test -c config.yaml` to validate and initialize the WAF without opening a listener. The check opens log files, so their directories must exist and be writable. It rejects unknown keys in `logging`, `audit_log`, and `metrics`, but does not catch every misspelled configuration key. See [Running](../../operations/running/#validate) for the scope of validation.
+Before starting, run `openshield --test -c config.yaml` to validate and initialize the WAF without opening a listener. The check opens log files, so their directories must exist and be writable. Unknown keys are errors wherever they appear, so a misspelled setting is not silently ignored. See [Running](../../operations/running/#validate) for the scope of validation.
 
 ## Sections
 
 | Section                                 | Keys                                                                                                     |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [Proxy](../proxy/)                      | `listen`, `upstream`, `tls`, `workers`, `upstream_keepalive_pool`, `pid_file`, `upgrade_sock`, `metrics` |
+| [Proxy](../proxy/)                      | `listen`, `upstream`, `upstream_timeouts`, `upstream_keepalive_pool`, `trusted_proxies`, `tls`, `workers`, `pid_file`, `upgrade_sock`, `metrics` |
 | [Body inspection](../body-inspection/)  | `max_request_body_buffer`, `inspect_response_body`, `max_response_body_buffer`                           |
 | [Logging](../logging/)                  | `logging`, `audit_log`, `log_payloads`, `detection_only`                                                 |
 | [Rules](../../rules/rulesets/)          | `rulesets`, `lists`                                                                                      |
-| [Protections](../../protections/geoip/) | `geoip`, `challenge`, `token_configurations`                                                             |
+| [Protections](../../protections/geoip/) | `geoip`, `token_configurations`                                                             |

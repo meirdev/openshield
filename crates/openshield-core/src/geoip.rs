@@ -2,11 +2,11 @@ use std::net::IpAddr;
 
 use maxminddb::{Reader, geoip2};
 
-#[derive(Clone)]
-pub struct GeoIpLookup {
-    pub as_num: Option<u32>,
+/// Where a client is and which network it is on: the `ip.src.*` fields.
+#[derive(Debug, Clone, Default)]
+pub struct Geo {
+    pub asn: Option<u32>,
     pub is_in_european_union: bool,
-    pub as_org: Option<String>,
     pub city: Option<String>,
     pub continent: Option<String>,
     pub country: Option<String>,
@@ -38,51 +38,36 @@ impl GeoIp {
         })
     }
 
-    pub fn lookup(&self, ip: IpAddr) -> GeoIpLookup {
-        let mut result = GeoIpLookup {
-            as_num: None,
-            is_in_european_union: false,
-            as_org: None,
-            city: None,
-            continent: None,
-            country: None,
-            lat: None,
-            lon: None,
-            metro_code: None,
-            postal_code: None,
-            region: None,
-            region_code: None,
-            timezone: None,
-        };
+    pub fn lookup(&self, ip: IpAddr) -> Geo {
+        let mut geo = Geo::default();
 
-        if let Ok(lookup) = self.asn_reader.lookup(ip) {
-            if let Ok(Some(asn)) = lookup.decode::<geoip2::Asn>() {
-                result.as_num = asn.autonomous_system_number;
-                result.as_org = asn.autonomous_system_organization.map(String::from);
+        if let Ok(lookup) = self.asn_reader.lookup(ip)
+            && let Ok(Some(asn)) = lookup.decode::<geoip2::Asn>()
+        {
+            geo.asn = asn.autonomous_system_number;
+        }
+
+        if let Ok(lookup) = self.city_reader.lookup(ip)
+            && let Ok(Some(city)) = lookup.decode::<geoip2::City>()
+        {
+            geo.city = city.city.names.english.map(String::from);
+            geo.continent = city.continent.code.map(String::from);
+            geo.country = city.country.iso_code.map(String::from);
+            geo.is_in_european_union =
+                is_in_european_union(city.country.iso_code, city.country.is_in_european_union);
+            geo.lat = city.location.latitude;
+            geo.lon = city.location.longitude;
+            geo.metro_code = city.location.metro_code;
+            geo.timezone = city.location.time_zone.map(String::from);
+            geo.postal_code = city.postal.code.map(String::from);
+
+            if let Some(first) = city.subdivisions.first() {
+                geo.region = first.names.english.map(String::from);
+                geo.region_code = first.iso_code.map(String::from);
             }
         }
 
-        if let Ok(lookup) = self.city_reader.lookup(ip) {
-            if let Ok(Some(city)) = lookup.decode::<geoip2::City>() {
-                result.city = city.city.names.english.map(String::from);
-                result.continent = city.continent.code.map(String::from);
-                result.country = city.country.iso_code.map(String::from);
-                result.is_in_european_union =
-                    is_in_european_union(city.country.iso_code, city.country.is_in_european_union);
-                result.lat = city.location.latitude;
-                result.lon = city.location.longitude;
-                result.metro_code = city.location.metro_code;
-                result.timezone = city.location.time_zone.map(String::from);
-                result.postal_code = city.postal.code.map(String::from);
-
-                if let Some(first) = city.subdivisions.first() {
-                    result.region = first.names.english.map(String::from);
-                    result.region_code = first.iso_code.map(String::from);
-                }
-            }
-        }
-
-        result
+        geo
     }
 }
 

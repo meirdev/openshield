@@ -22,16 +22,16 @@ Add `ratelimit` to a rule to count matching requests per key. The rule acts only
 
 | Parameter             | Meaning                                                                                         |
 | --------------------- | ----------------------------------------------------------------------------------------------- |
-| `characteristics`     | Fields whose values form the key. Empty or omitted means `ip.src`                               |
+| `characteristics`     | Expressions whose values form the key. Empty or omitted means `ip.src`                          |
 | `period`              | Counting window in seconds                                                                      |
 | `requests_per_period` | Matches allowed per key within the window                                                       |
 | `mitigation_timeout`  | Seconds to keep applying the action after the limit is exceeded; `0` re-evaluates every request |
 
 In this example, the sixth matching request in a fresh window returns `429` and starts a 300-second mitigation period. Once that period expires, the next matching request is checked against the current count; expiry does not reset it.
 
-The `characteristics` field selects which requests share a counter. For example, `[ip.src, http.request.uri.path]` counts each client's requests to each path separately, while `[http.request.jwt.claims.sub.values]` groups requests by their combined token subjects. These entries must be field names, not expressions.
+The `characteristics` field selects which requests share a counter. For example, `[ip.src, http.request.uri.path]` counts each client's requests to each path separately, while `['http.request.headers["x-api-key"]']` gives each API key its own counter. An entry can be a field, an element of one, or a function call such as `lower(http.host)`; one that does not parse is refused at startup.
 
-Missing fields contribute nothing to the key, so requests without those values can share a counter. A token-based rule should therefore require a valid token and subject.
+Requests that lack a value share a counter with each other, separate from every request that has one. A token-based rule should therefore require a valid token and subject.
 
 Only requests that reach the rule and match its expression count toward the limit. The counter also includes the rule ID, so give rate-limited rules distinct IDs to keep their counts separate.
 

@@ -1,10 +1,6 @@
-//! Per-request cost of the WAF core and the hot spots found in review. Run
-//! with `cargo bench -p openshield-core --bench request`.
-//!
-//! Benchmarks named `*/current` measure the implementation in the crate;
-//! their siblings measure a candidate replacement written here.
+//! Per-request cost of the WAF core and its hot spots. Run with
+//! `cargo bench -p openshield-core --bench request`.
 
-use std::collections::{HashMap, HashSet};
 use std::hint::black_box;
 use std::io::Write;
 use std::net::IpAddr;
@@ -16,13 +12,16 @@ use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, 
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use openshield_core::config::WafConfig;
 use openshield_core::logging::{FileSink, LogFormat};
-use openshield_core::waf::data::{RequestData, ResponseData};
+use openshield_core::waf::fields::{FieldWriter, UsedFields};
+use openshield_core::waf::functions::JsonCache;
 use openshield_core::waf::jwt::JwtValidator;
 use openshield_core::waf::lists::Lists;
-use openshield_core::waf::ratelimit::{Limits, MemoryStore, RateLimitKey, RateLimitStore};
 use openshield_core::waf::{populate, scheme};
-use openshield_core::{BodySettings, ResponseOutcome, Waf};
-use wirefilter_engine::{Bytes as WfBytes, TypedArray, TypedMap};
+use openshield_core::{
+    BodySettings, Bytes, Connection, Limits, MemoryStore, RateLimitKey, RateLimitStore,
+    Transaction, Waf, http,
+};
+use wirefilter_engine::{ExecutionContext, Scheme};
 
 const JWT_SECRET: &[u8] = b"openshield-demo-secret-change-me!";
 const JWT_SECRET_B64: &str = "b3BlbnNoaWVsZC1kZW1vLXNlY3JldC1jaGFuZ2UtbWUh";
@@ -148,24 +147,62 @@ token_configurations:
 
 fn waf(opts: &Opts) -> Arc<Waf> {
     let config = WafConfig::from_yaml(&config(opts)).expect("config");
-    let mut waf = Waf::from_config(&config).expect("waf");
-    waf.set_body_settings(BodySettings {
-        inspect_response_body: opts.inspect_response_body,
-        ..BodySettings::default()
-    });
     let format = if opts.text_audit {
         LogFormat::Text
     } else {
         LogFormat::Json
     };
     let audit = FileSink::open(Path::new("/dev/null"), format.formatter()).expect("audit log");
-    waf.add_audit_sink(Box::new(audit));
-    Arc::new(waf)
+    Waf::builder(&config)
+        .body_settings(BodySettings {
+            inspect_response_body: opts.inspect_response_body,
+            ..BodySettings::default()
+        })
+        .audit_sink(audit)
+        .build()
+        .expect("waf")
+}
+
+/// What a host has at hand when a request arrives.
+struct Incoming {
+    ip: IpAddr,
+    parts: http::request::Parts,
+}
+
+impl Incoming {
+    fn connection(&self) -> Connection {
+        Connection {
+            client_ip: Some(self.ip),
+            tls: true,
+            geo: None,
+        }
+    }
+
+    /// A transaction past its headers phase.
+    fn start(&self, waf: &Arc<Waf>) -> Transaction {
+        let mut tx = waf.transaction();
+        let _ = black_box(tx.request_headers(&self.parts, self.connection()));
+        tx
+    }
+
+    /// Fill all fields of `ctx`.
+    fn populate(&self, ctx: &mut ExecutionContext<'static>, scheme: &Scheme) {
+        let request = openshield_core::waf::Request::new(&self.parts, self.connection());
+        populate::request_fields(&mut writer(ctx, scheme, &UsedFields::all()), &request);
+    }
+}
+
+fn writer<'a>(
+    ctx: &'a mut ExecutionContext<'static>,
+    scheme: &'a Scheme,
+    used: &'a UsedFields,
+) -> FieldWriter<'a> {
+    FieldWriter { ctx, scheme, used }
 }
 
 /// A browser-like request with the headers, cookies and arguments a typical
 /// API call carries.
-fn request(ip: &str, method: &str, path: &str, query: &str) -> RequestData {
+fn request(ip: &str, method: &str, path: &str, query: &str) -> Incoming {
     let headers = [
         ("host", "api.example.com"),
         (
@@ -194,34 +231,25 @@ fn request(ip: &str, method: &str, path: &str, query: &str) -> RequestData {
     } else {
         format!("{path}?{query}")
     };
-    RequestData {
-        client_ip: Some(ip.parse::<IpAddr>().unwrap()),
-        is_tls: true,
-        method: method.into(),
-        version: "HTTP/1.1".into(),
-        host: "api.example.com".into(),
-        full_uri: format!("https://api.example.com{uri}"),
-        uri,
-        path: path.into(),
-        query: query.into(),
-        extension: String::new(),
-        headers: headers
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-        geo: None,
+    let mut builder = http::Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    Incoming {
+        ip: ip.parse().unwrap(),
+        parts: builder.body(()).unwrap().into_parts().0,
     }
 }
 
-fn with_header(mut req: RequestData, name: &str, value: Option<&str>) -> RequestData {
-    req.headers.retain(|(k, _)| k != name);
+fn with_header(mut req: Incoming, name: &'static str, value: Option<&str>) -> Incoming {
+    req.parts.headers.remove(name);
     if let Some(value) = value {
-        req.headers.push((name.into(), value.into()));
+        req.parts.headers.insert(name, value.parse().unwrap());
     }
     req
 }
 
-fn benign() -> RequestData {
+fn benign() -> Incoming {
     request(
         "192.0.2.10",
         "GET",
@@ -230,28 +258,28 @@ fn benign() -> RequestData {
     )
 }
 
-fn attack() -> RequestData {
+fn attack() -> Incoming {
     request("192.0.2.10", "GET", "/search", "q=1'%20OR%20'1'='1&page=2")
 }
 
-fn blocked_ip() -> RequestData {
+fn blocked_ip() -> Incoming {
     request("203.0.113.5", "GET", "/", "")
 }
 
-fn post_json() -> RequestData {
+fn post_json() -> Incoming {
     request("192.0.2.10", "POST", "/api/v1/pets", "")
 }
 
-fn response_headers() -> Vec<(String, String)> {
-    vec![
-        ("content-type".into(), "application/json".into()),
-        ("content-length".into(), "128".into()),
-        ("cache-control".into(), "no-store".into()),
-        (
-            "x-request-id".into(),
-            "4d1b7c0e-5a2f-4b3c-9d8e-1f2a3b4c5d6e".into(),
-        ),
-    ]
+fn response() -> http::response::Parts {
+    http::Response::builder()
+        .header("content-type", "application/json")
+        .header("content-length", "128")
+        .header("cache-control", "no-store")
+        .header("x-request-id", "4d1b7c0e-5a2f-4b3c-9d8e-1f2a3b4c5d6e")
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0
 }
 
 fn json_body(size: usize) -> Vec<u8> {
@@ -333,48 +361,25 @@ fn transaction(c: &mut Criterion) {
     let mut group = c.benchmark_group("transaction");
     group.throughput(Throughput::Elements(1));
     for (name, waf) in [("base", &base), ("jwt", &full)] {
-        for (kind, make) in [
-            ("benign", benign as fn() -> RequestData),
-            ("attack", attack),
-        ] {
+        for (kind, req) in [("benign", benign()), ("attack", attack())] {
             group.bench_with_input(
                 BenchmarkId::new(format!("request_headers/{kind}"), name),
                 waf,
-                |b, waf| {
-                    b.iter_batched(
-                        make,
-                        |req| {
-                            let mut tx = waf.transaction();
-                            black_box(tx.request_headers(req))
-                        },
-                        BatchSize::SmallInput,
-                    )
-                },
+                |b, waf| b.iter(|| req.start(waf)),
             );
         }
+        let (req, resp) = (benign(), response());
         group.bench_with_input(
             BenchmarkId::new("full_cycle/benign", name),
             waf,
             |b, waf| {
-                b.iter_batched(
-                    benign,
-                    |req| {
-                        let mut tx = waf.transaction();
-                        black_box(tx.request_headers(req));
-                        black_box(tx.request_body_chunk(b"", true));
-                        black_box(tx.response_headers(ResponseData {
-                            status: 200,
-                            headers: response_headers(),
-                        }));
-                        black_box(tx.response_body_chunk(b"{\"ok\":true}", true));
-                        black_box(tx.finish(ResponseOutcome {
-                            status: 200,
-                            headers: None,
-                            error: None,
-                        }))
-                    },
-                    BatchSize::SmallInput,
-                )
+                b.iter(|| {
+                    let mut tx = req.start(waf);
+                    let _ = black_box(tx.request_body(Bytes::new(), true));
+                    let _ = black_box(tx.response_headers(&resp));
+                    let _ = black_box(tx.response_body(Bytes::from_static(b"{\"ok\":true}"), true));
+                    tx.finish(Some(&resp), None)
+                })
             },
         );
     }
@@ -386,22 +391,15 @@ fn transaction(c: &mut Criterion) {
     ] {
         group.bench_function(BenchmarkId::new("request_headers/blocked", name), |b| {
             log::set_max_level(level);
-            b.iter_batched(
-                blocked_ip,
-                |req| {
-                    let mut tx = base.transaction();
-                    black_box(tx.request_headers(req))
-                },
-                BatchSize::SmallInput,
-            );
+            let req = blocked_ip();
+            b.iter(|| req.start(&base));
             log::set_max_level(log::LevelFilter::Off);
         });
     }
     group.finish();
 }
 
-/// `Transaction::new` clones the list matchers, and `IpListMatcher::clone`
-/// deep-copies its raw CIDR strings.
+/// Every transaction gets the list matchers; their size must not matter.
 fn new_transaction(c: &mut Criterion) {
     let mut group = c.benchmark_group("transaction/new");
     for entries in [2usize, 1_000, 10_000] {
@@ -423,40 +421,22 @@ fn new_transaction(c: &mut Criterion) {
 
 /// `finish` runs on every request; only matched ones write an audit entry.
 fn finish(c: &mut Criterion) {
-    let base = waf(&Opts::default());
-    let headers = response_headers();
-    let outcome = || ResponseOutcome {
-        status: 200,
-        headers: Some(&headers),
-        error: None,
-    };
-
+    let (req, resp) = (benign(), response());
     let mut group = c.benchmark_group("finish");
-    group.bench_function("unmatched", |b| {
-        b.iter_batched(
-            || {
-                let mut tx = base.transaction();
-                tx.set_request(benign());
-                tx
-            },
-            |mut tx| black_box(tx.finish(outcome())),
-            BatchSize::SmallInput,
-        )
-    });
-    for (name, text_audit) in [("audit_json", false), ("audit_text", true)] {
+    for (name, log_every_request, text_audit) in [
+        ("unmatched", false, false),
+        ("audit_json", true, false),
+        ("audit_text", true, true),
+    ] {
         let waf = waf(&Opts {
-            log_every_request: true,
+            log_every_request,
             text_audit,
             ..Opts::default()
         });
         group.bench_function(name, |b| {
             b.iter_batched(
-                || {
-                    let mut tx = waf.transaction();
-                    tx.request_headers(benign());
-                    tx
-                },
-                |mut tx| black_box(tx.finish(outcome())),
+                || req.start(&waf),
+                |mut tx| black_box(tx.finish(Some(&resp), None)),
                 BatchSize::SmallInput,
             )
         });
@@ -464,14 +444,16 @@ fn finish(c: &mut Criterion) {
     group.finish();
 }
 
-/// Body bytes are copied into the inspection buffer, the pending buffer and
-/// the `http.request.body.raw` field; multipart parsing adds another copy
-/// and runs whether or not a rule reads the parts.
+/// Held bodies are collected in one buffer; `http.request.body.raw` and the
+/// parsed fields are copies, made only when a rule reads them.
 fn body(c: &mut Criterion) {
-    const CHUNK: usize = 16 * 1024;
-    let size = 256 * 1024;
-    let json = json_body(size);
-    let (multipart_ct, multipart) = multipart_body(4, size / 4);
+    const SIZE: usize = 256 * 1024;
+    let chunks = |body: Vec<u8>| -> Vec<Bytes> {
+        body.chunks(16 * 1024).map(Bytes::copy_from_slice).collect()
+    };
+    let json = chunks(json_body(SIZE));
+    let (multipart_ct, multipart) = multipart_body(4, SIZE / 4);
+    let multipart = chunks(multipart);
 
     let with_rules = waf(&Opts {
         body_rule: true,
@@ -482,70 +464,47 @@ fn body(c: &mut Criterion) {
         inspect_response_body: true,
         ..Opts::default()
     });
+    let post = post_json();
+    let upload = with_header(post_json(), "content-type", Some(&multipart_ct));
 
     let mut group = c.benchmark_group("body");
-    group.throughput(Throughput::Bytes(size as u64));
-    for (name, waf) in [
-        ("body_rules", &with_rules),
-        ("no_body_rules", &without_rules),
+    group.throughput(Throughput::Bytes(SIZE as u64));
+    for (name, waf, req, chunks) in [
+        ("json_256k/body_rules", &with_rules, &post, &json),
+        ("json_256k/no_body_rules", &without_rules, &post, &json),
+        (
+            "multipart_256k/body_rules",
+            &with_rules,
+            &upload,
+            &multipart,
+        ),
     ] {
-        group.bench_with_input(
-            BenchmarkId::new("request/json_256k", name),
-            waf,
-            |b, waf| {
-                b.iter_batched(
-                    || {
-                        let mut tx = waf.transaction();
-                        tx.request_headers(post_json());
-                        tx
-                    },
-                    |mut tx| {
-                        for chunk in json.chunks(CHUNK) {
-                            black_box(tx.request_body_chunk(chunk, false));
-                        }
-                        black_box(tx.request_body_chunk(b"", true))
-                    },
-                    BatchSize::SmallInput,
-                )
-            },
-        );
+        group.bench_function(BenchmarkId::new("request", name), |b| {
+            b.iter_batched(
+                || req.start(waf),
+                |mut tx| {
+                    for chunk in chunks {
+                        let _ = black_box(tx.request_body(chunk.clone(), false));
+                    }
+                    black_box(tx.request_body(Bytes::new(), true))
+                },
+                BatchSize::SmallInput,
+            )
+        });
     }
-    group.bench_function("request/multipart_256k/body_rules", |b| {
-        b.iter_batched(
-            || {
-                let mut tx = with_rules.transaction();
-                tx.request_headers(with_header(
-                    post_json(),
-                    "content-type",
-                    Some(&multipart_ct),
-                ));
-                tx
-            },
-            |mut tx| {
-                for chunk in multipart.chunks(CHUNK) {
-                    black_box(tx.request_body_chunk(chunk, false));
-                }
-                black_box(tx.request_body_chunk(b"", true))
-            },
-            BatchSize::SmallInput,
-        )
-    });
     group.bench_function("response/json_256k/inspect_no_rules", |b| {
+        let resp = response();
         b.iter_batched(
             || {
-                let mut tx = inspecting.transaction();
-                tx.request_headers(benign());
-                tx.response_headers(ResponseData {
-                    status: 200,
-                    headers: response_headers(),
-                });
+                let mut tx = benign().start(&inspecting);
+                let _ = black_box(tx.response_headers(&resp));
                 tx
             },
             |mut tx| {
-                for chunk in json.chunks(CHUNK) {
-                    black_box(tx.response_body_chunk(chunk, false));
+                for chunk in &json {
+                    let _ = black_box(tx.response_body(chunk.clone(), false));
                 }
-                black_box(tx.response_body_chunk(b"", true))
+                black_box(tx.response_body(Bytes::new(), true))
             },
             BatchSize::SmallInput,
         )
@@ -553,115 +512,25 @@ fn body(c: &mut Criterion) {
     group.finish();
 }
 
-/// Candidate replacements for the population helpers.
-mod alt {
-    use super::*;
-
-    pub fn map_of_arrays(
-        pairs: &[(String, String)],
-    ) -> TypedMap<'static, TypedArray<'static, WfBytes<'static>>> {
-        let mut groups: HashMap<&str, TypedArray<'static, WfBytes<'static>>> =
-            HashMap::with_capacity(pairs.len());
-        for (k, v) in pairs {
-            groups
-                .entry(k.as_str())
-                .or_default()
-                .push(WfBytes::from(v.as_bytes().to_vec()));
-        }
-        let mut map = TypedMap::new();
-        for (k, values) in groups {
-            map.insert(WfBytes::from(k.as_bytes().to_vec()), values);
-        }
-        map
-    }
-
-    pub fn split_pairs(pairs: &[(String, String)]) -> (Vec<String>, Vec<String>) {
-        let mut seen = HashSet::with_capacity(pairs.len());
-        let names = pairs
-            .iter()
-            .filter(|(k, _)| seen.insert(k.as_str()))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let values = pairs.iter().map(|(_, v)| v.clone()).collect();
-        (names, values)
-    }
-
-    pub fn cookies(header: &str) -> Vec<(String, String)> {
-        header
-            .split(';')
-            .filter_map(|c| c.trim().split_once('='))
-            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-            .collect()
-    }
-}
-
-/// `populate::split_pairs` is crate-private; this mirrors it.
-fn current_split_pairs(pairs: &[(String, String)]) -> (Vec<String>, Vec<String>) {
-    let names: Vec<String> = pairs.iter().map(|(k, _)| k.clone()).collect();
-    let mut seen = HashSet::with_capacity(names.len());
-    let names = names
-        .into_iter()
-        .filter(|s| seen.insert(s.clone()))
-        .collect();
-    let values = pairs.iter().map(|(_, v)| v.clone()).collect();
-    (names, values)
-}
-
-fn current_cookies(header: &str) -> Vec<(String, String)> {
-    cookie::Cookie::split_parse(header)
-        .filter_map(Result::ok)
-        .map(|c| (c.name().to_string(), c.value().to_string()))
-        .collect()
-}
-
 fn populate_fields(c: &mut Criterion) {
     let sch = scheme::build(&[]);
     let lists = Lists::default();
     let req = benign();
-    let cookie_header = populate::get_header(&req.headers, "cookie").unwrap();
+    let new_context = || {
+        let mut ctx = scheme::new_context(&sch);
+        lists.install(&mut ctx, &sch);
+        ctx
+    };
 
     let mut group = c.benchmark_group("populate");
-    group.bench_function("request_fields", |b| {
-        b.iter_batched(
-            benign,
-            |req| {
-                let mut ctx = scheme::new_context(&sch);
-                lists.install(&mut ctx, &sch);
-                populate::request_fields(&mut ctx, &sch, &req);
-                black_box(ctx)
-            },
-            BatchSize::SmallInput,
-        )
-    });
-    group.bench_function("new_context+lists", |b| {
+    group.bench_function("all_request_fields", |b| {
         b.iter(|| {
-            let mut ctx = scheme::new_context(&sch);
-            lists.install(&mut ctx, &sch);
-            black_box(ctx)
+            let mut ctx = new_context();
+            req.populate(&mut ctx, &sch);
+            ctx
         })
     });
-    group.bench_function("headers_map/current", |b| {
-        b.iter(|| {
-            black_box(populate::owned_map_of_arrays(
-                req.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-            ))
-        })
-    });
-    group.bench_function("headers_map/group_once", |b| {
-        b.iter(|| black_box(alt::map_of_arrays(&req.headers)))
-    });
-    group.bench_function("split_pairs/current", |b| {
-        b.iter(|| black_box(current_split_pairs(&req.headers)))
-    });
-    group.bench_function("split_pairs/dedup_borrowed", |b| {
-        b.iter(|| black_box(alt::split_pairs(&req.headers)))
-    });
-    group.bench_function("cookies/cookie_crate", |b| {
-        b.iter(|| black_box(current_cookies(cookie_header)))
-    });
-    group.bench_function("cookies/split", |b| {
-        b.iter(|| black_box(alt::cookies(cookie_header)))
-    });
+    group.bench_function("new_context+lists", |b| b.iter(new_context));
     group.finish();
 }
 
@@ -672,19 +541,18 @@ fn expressions(c: &mut Criterion) {
     let lists = Lists::from_config(&config.lists).unwrap();
     let mut ctx = scheme::new_context(&sch);
     lists.install(&mut ctx, &sch);
-    populate::request_fields(&mut ctx, &sch, &benign());
+    benign().populate(&mut ctx, &sch);
     let json: String = (0..2000)
         .map(|i| format!("\"k{i}\":\"value-{i}\""))
         .collect::<Vec<_>>()
         .join(",");
     let json = format!("{{{json}}}");
     populate::body_fields(
-        &mut ctx,
-        &sch,
+        &mut writer(&mut ctx, &sch, &UsedFields::all()),
+        &post_json().parts.headers,
         json.as_bytes(),
         json.len() as u64,
         false,
-        Some("application/json"),
     );
 
     let cases = [
@@ -711,7 +579,7 @@ fn expressions(c: &mut Criterion) {
             "json_lookup",
             r#"lookup_json_string(http.request.uri.query, "a") == "b""#,
         ),
-        // Each lookup parses the whole body again.
+        // Within one evaluation the body is parsed once for all lookups.
         (
             "json_lookup_body_64k/1",
             r#"lookup_json_string(http.request.body.raw, "k1999") == "x""#,
@@ -735,7 +603,10 @@ fn expressions(c: &mut Criterion) {
     for (name, expr) in cases {
         let filter = sch.parse(expr).unwrap().compile();
         group.bench_function(name, |b| {
-            b.iter(|| black_box(filter.execute(&ctx).unwrap()))
+            b.iter(|| {
+                let _cache = JsonCache::enable();
+                black_box(filter.execute(&ctx).unwrap())
+            })
         });
     }
     group.finish();
@@ -763,14 +634,14 @@ fn jwt(c: &mut Criterion) {
     for (name, authorization) in cases {
         let mut ctx = scheme::new_context(&sch);
         let req = with_header(benign(), "authorization", authorization);
-        populate::request_fields(&mut ctx, &sch, &req);
+        req.populate(&mut ctx, &sch);
         group.bench_function(BenchmarkId::new("evaluate", name), |b| {
             b.iter(|| black_box(jwt.evaluate(&ctx)))
         });
         group.bench_function(BenchmarkId::new("evaluate+fields", name), |b| {
             b.iter(|| {
                 let outcomes = jwt.evaluate(&ctx);
-                populate::jwt_fields(&mut ctx, &sch, &outcomes);
+                populate::jwt_fields(&mut writer(&mut ctx, &sch, &UsedFields::all()), &outcomes);
             })
         });
     }
@@ -782,7 +653,7 @@ fn ratelimit(c: &mut Criterion) {
     let store = MemoryStore::new();
     let key = |n: u64| {
         let mut key = RateLimitKey::new();
-        key.push(format!("192.0.2.{n}"));
+        key.push(Some(format!("192.0.2.{n}")));
         key
     };
 

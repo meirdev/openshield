@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-The repository's [`examples/`](https://github.com/meirdev/openshield/tree/main/examples) directory pairs an echo application with the WAF configuration used by the proxy's end-to-end test. It lets you try lists, rate limiting, JWTs, and body inspection without supplying GeoIP databases or Turnstile credentials, which are not included.
+The repository's [`examples/`](https://github.com/meirdev/openshield/tree/main/examples) directory pairs an echo application with the WAF configuration used by the proxy's end-to-end test. It lets you try lists, rate limiting, JWTs, and body inspection without supplying GeoIP databases, which are not included.
 
 | File                    | Purpose                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------- |

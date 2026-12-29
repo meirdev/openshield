@@ -30,7 +30,7 @@ The host writes an access-log entry after each response, recording the request, 
 }
 ```
 
-The `waf_action` field records the most recent terminal decision as `pass`, `allow`, `block`, or `challenge`. It can differ from the HTTP outcome—for example, detection-only mode can record `block` alongside an upstream `200`—so read `status` for the response actually sent. The text format shows the same distinction:
+The `waf_action` field records the most recent terminal decision as `pass`, `allow`, or `block`. It can differ from the HTTP outcome—for example, detection-only mode can record `block` alongside an upstream `200`—so read `status` for the response actually sent. The text format shows the same distinction:
 
 ```text
 2026-10-25T09:44:33.326Z [1ae4c898-…] 127.0.0.1 GET /download?file=… -> 403 0.412ms waf=block
@@ -85,9 +85,9 @@ The WAF writes an audit record when at least one logging-enabled rule matches, c
 
 `log_payloads` does not control the rest of the record. Headers are an object from lowercase name to the list of values, in order of first appearance, so a repeated header such as `cookie` keeps every value.
 
-Captured bodies contain the retained buffer decoded as text. The proxy can capture request bodies without body rules, while response-body capture requires `inspect_response_body: true`. The `response` object itself appears when the host supplies response headers.
+Captured bodies contain the retained buffer decoded as text. The proxy can capture request bodies without body rules, while response-body capture requires `inspect_response_body: true`. The `response` object itself appears when a response was sent.
 
-Body-size fields measure data seen by the core, which may be less than the full transfer if inspection ends early. An uninspected response body may therefore report zero; see [Body sizes and truncation](../../configuration/body-inspection/#body-sizes-and-truncation).
+Body-size fields count the data that arrived, from the client for the request and from the upstream for the response, even beyond the part that was captured. In the access log, `bytes_sent` counts what was sent to the client instead, including the content of a block response.
 
 The text format puts a summary on one line and details below it: each matched rule with its payloads indented under it, then request lines marked `>` and response lines `<`. Detection-only records add a `detection only: not enforced` line.
 

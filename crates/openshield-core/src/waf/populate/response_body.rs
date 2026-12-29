@@ -1,35 +1,28 @@
-use wirefilter_engine::{ExecutionContext, LhsValue, Scheme};
+use crate::waf::fields::FieldWriter;
 
-use super::set_field;
-
+/// Populate the response-body fields from the inspected part of the body.
+/// `received` is how many bytes have arrived so far.
 pub fn response_body_fields(
-    ctx: &mut ExecutionContext<'static>,
-    scheme: &Scheme,
+    fields: &mut FieldWriter<'_>,
     body: &[u8],
-    total_size: usize,
+    received: u64,
     truncated: bool,
 ) {
-    set_field!(ctx, scheme, "http.response.body.size", Int, total_size);
-    set_field!(ctx, scheme, "http.response.body.truncated", Bool, truncated);
-    set_field!(ctx, scheme, "http.response.body.raw", Bytes, body);
+    fields.int("http.response.body.size", received as i64);
+    fields.bool("http.response.body.truncated", truncated);
+    fields.bytes("http.response.body.raw", body);
 }
 
 #[cfg(test)]
 mod tests {
     use super::response_body_fields;
-    use crate::waf::populate::test_support::{check, context, scheme};
+    use crate::waf::populate::test_support::{check, populated};
 
     #[test]
     fn raw_size_and_truncated() {
-        let scheme = scheme();
-        let mut ctx = context(&scheme);
-        response_body_fields(&mut ctx, &scheme, b"<html>", 6, false);
-        assert!(check(
-            &scheme,
-            &ctx,
-            r#"http.response.body.raw == "<html>""#
-        ));
-        assert!(check(&scheme, &ctx, "http.response.body.size == 6"));
-        assert!(check(&scheme, &ctx, "not http.response.body.truncated"));
+        let ctx = populated(|fields| response_body_fields(fields, b"<html>", 6, false));
+        assert!(check(&ctx, r#"http.response.body.raw == "<html>""#));
+        assert!(check(&ctx, "http.response.body.size == 6"));
+        assert!(check(&ctx, "not http.response.body.truncated"));
     }
 }

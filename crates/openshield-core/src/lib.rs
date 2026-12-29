@@ -1,21 +1,27 @@
 //! OpenShield WAF engine.
 //!
-//! Server-agnostic core: configuration, rule compilation, per-phase
-//! evaluation, and the request/response validators. A host (such as
-//! `openshield-pingora`) builds a [`Waf`] from the config, starts a
-//! [`Transaction`] per request, feeds it headers and body chunks, and acts
-//! on the verdicts it returns.
+//! Server-agnostic core: configuration, rule compilation and per-phase
+//! evaluation. A host (such as `openshield-pingora`) builds a [`Waf`] from
+//! the config, starts a [`Transaction`] per request, passes it the request
+//! and response as they arrive, and acts on the verdicts it returns.
+//! Requests and responses are described with the types of the [`http`]
+//! crate.
 
-pub mod challenge;
-pub mod compiler;
+mod compiler;
 pub mod config;
-pub mod firewall;
+mod firewall;
 pub mod geoip;
 pub mod logging;
-pub mod transaction;
+mod request;
+mod transaction;
+// The engine's internals, public only for the benchmarks.
+#[doc(hidden)]
 pub mod waf;
 
-pub use firewall::{BodySettings, Waf};
-pub use transaction::{
-    BodyVerdict, Intervention, ResponseOutcome, Transaction, TransactionSummary, Verdict,
-};
+pub use bytes::Bytes;
+pub use firewall::{BodySettings, Waf, WafBuilder};
+pub use http;
+pub use request::Connection;
+pub use transaction::{BodyVerdict, Intervention, Transaction, TransactionSummary, Verdict};
+pub use waf::lists::parse_network;
+pub use waf::ratelimit::{Limits, MemoryStore, RateLimitKey, RateLimitStore};

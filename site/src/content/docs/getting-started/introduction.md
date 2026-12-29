@@ -30,7 +30,6 @@ Use these capabilities together in a policy:
 - **Transforms** that undo the encodings attackers use, ahead of string, list and regex matching.
 - **JWT validation** against keys you configure, with the token's claims exposed as fields.
 - **GeoIP**, **IP and ASN lists**, **per-request scores** and **rate limits** by any combination of fields.
-- **Turnstile challenges** for suspicious clients.
 
 JWT validation and GeoIP populate fields that your rules can use to decide whether to block. Transforms and matching functions are called directly in expressions, so you can combine several signals in one rule.
 
@@ -46,7 +45,7 @@ Use the earliest phase with the data your rule needs:
 | `response_body`    | Response body inspection finishes | Response body                                                                       |
 | `logging`          | The request is complete           | Everything collected during the request                                             |
 
-The phase also determines what a rule can do. Request phases can block or allow traffic, with challenges available in `request_headers`; response-body rules can replace a body after its headers have been sent. See [Phases](../../rules/phases/) for ordering and enforcement limits.
+The phase also determines what a rule can do. Request phases and `response_headers` can block or allow traffic; response-body rules can replace a body after its headers have been sent. See [Phases](../../rules/phases/) for ordering and enforcement limits.
 
 ## Where it runs
 

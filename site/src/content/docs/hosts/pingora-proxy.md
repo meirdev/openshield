@@ -17,10 +17,10 @@ client ──HTTPS──▶ openshield ──HTTP──▶ application
                   └─ logging rules, access + audit logs
 ```
 
-The proxy uses an async runtime in one process with `workers` threads, defaulting to one per CPU. It accepts HTTP/1.1 and HTTP/2 from clients and uses pooled HTTP/1.1 connections to the upstream, without creating a thread or process for each connection.
+The proxy uses an async runtime in one process with `workers` threads, defaulting to one per CPU. It accepts HTTP/1.1 and HTTP/2 from clients and uses pooled HTTP/1.1 connections to one or more upstream servers, without creating a thread or process for each connection.
 
-When `request_body` rules are configured, the proxy holds body data until end of stream or a partial-inspection decision. Otherwise, it streams the body while the core retains a capped copy. A request-phase block sends the rule's status, content type, and body; a response-body block can replace only the remaining body.
+When `request_body` rules are configured, the proxy holds body data until end of stream or a partial-inspection decision. Otherwise, it streams the body while the core retains a capped copy. A block in a request phase or in `response_headers` sends the rule's status, content type, and body; a response-body block can replace only the remaining body.
 
-During a [graceful reload](../../operations/running/#reload), a replacement process takes over the listening sockets. Validate the configuration first, since the handoff does not check whether the replacement is ready before signaling the old process.
+During a [graceful reload](../../operations/running/#reload), a replacement process takes over the listening sockets, provided the configuration passes validation.
 
 Its settings are the [proxy settings](../../configuration/proxy/). Everything else in the file is the WAF configuration.

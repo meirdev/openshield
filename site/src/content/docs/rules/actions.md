@@ -1,6 +1,6 @@
 ---
 title: Actions
-description: "Block, allow, log, score, challenge and execute, with their parameters."
+description: "Block, allow, log, score and execute, with their parameters."
 sidebar:
   order: 3
 ---
@@ -13,10 +13,9 @@ A rule's action determines what happens when its expression matches. The availab
 | `allow`     | Skip the remaining rules of the current phase                                                 |
 | `log`       | Record the match in the audit log and continue                                                |
 | `score`     | Add to the request's [score](../scores/) and continue                                         |
-| `challenge` | Require a [Turnstile verification](../../protections/turnstile-challenges/) before forwarding |
 | `execute`   | Run a custom or managed [ruleset](../rulesets/#executing-a-ruleset)                           |
 
-When `block`, `allow`, or `challenge` matches, evaluation of the current phase ends. The `log` and `score` actions let it continue. This ordering also applies in detection-only mode, while the action's effect depends on the [phase](../phases/). Place the examples below under a root ruleset's `rules:`.
+When `block` or `allow` matches, evaluation of the current phase ends. The `log` and `score` actions let it continue. This ordering also applies in detection-only mode, while the action's effect depends on the [phase](../phases/). Place the examples below under a root ruleset's `rules:`.
 
 ## The block response
 
@@ -31,7 +30,7 @@ When `block`, `allow`, or `challenge` matches, evaluation of the current phase e
       content: "not found"
 ```
 
-Use a valid HTTP status code in a request phase. In `response_body`, only `content` is used: the client has already received the status and headers. A response-body block without `content` suppresses the remaining body.
+Use a valid HTTP status code. In `response_body`, only `content` is used: the client has already received the status and headers. A response-body block without `content` suppresses the remaining body.
 
 ## Scores
 

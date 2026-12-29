@@ -1,212 +1,150 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wirefilter_engine::{ExecutionContext, LhsValue, Scheme};
+use http::header;
+use wirefilter_engine::LhsValue;
 
-use super::{declared_body_size, get_header, parse_form_urlencoded, set_field, split_pairs};
-use crate::waf::data::RequestData;
+use super::{declared_body_size, first, header_pairs, joined, parse_form_urlencoded};
+use crate::geoip::Geo;
+use crate::request::Request;
+use crate::waf::fields::{FieldWriter, array};
 
-fn parse_cookies(cookie_header: &str) -> Vec<(String, String)> {
-    cookie::Cookie::split_parse(cookie_header)
-        .filter_map(|c| c.ok())
-        .map(|c| (c.name().to_string(), c.value().to_string()))
-        .collect()
-}
-
-fn parse_accept_language(header: &str) -> Vec<String> {
+/// Name and value of each `name=value` in a cookie header.
+fn parse_cookies(header: &[u8]) -> Vec<(&[u8], &[u8])> {
     header
-        .split(',')
-        .map(|lang| lang.split(';').next().unwrap_or("").trim().to_string())
-        .filter(|s| !s.is_empty())
+        .split(|b| *b == b';')
+        .filter_map(|cookie| {
+            let eq = cookie.iter().position(|b| *b == b'=')?;
+            let (name, value) = (cookie[..eq].trim_ascii(), cookie[eq + 1..].trim_ascii());
+            (!name.is_empty()).then_some((name, value))
+        })
         .collect()
 }
 
-pub fn request_fields(ctx: &mut ExecutionContext<'static>, scheme: &Scheme, req: &RequestData) {
-    if let Some(ip) = req.client_ip {
-        set_field!(ctx, scheme, "ip.src", Ip, ip);
+fn parse_accept_language(header: &[u8]) -> impl Iterator<Item = &[u8]> {
+    header
+        .split(|b| *b == b',')
+        .map(|lang| lang.split(|b| *b == b';').next().unwrap_or_default())
+        .map(|lang| lang.trim_ascii())
+        .filter(|lang| !lang.is_empty())
+}
+
+pub fn request_fields(fields: &mut FieldWriter<'_>, req: &Request) {
+    let headers = &req.headers;
+
+    if let Some(ip) = req.conn.client_ip {
+        fields.set("ip.src", || LhsValue::Ip(ip));
+    }
+    if let Some(geo) = &req.conn.geo {
+        geo_fields(fields, geo);
+    }
+    fields.bool("ssl", req.conn.tls);
+
+    fields.bytes("http.request.method", req.method.as_str());
+    fields.bytes("http.request.version", req.protocol());
+    if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        fields.int("http.request.timestamp.sec", now.as_secs() as i64);
+        fields.int("http.request.timestamp.msec", now.subsec_millis().into());
     }
 
-    if let Some(ref g) = req.geo {
-        if let Some(v) = g.asn {
-            set_field!(ctx, scheme, "ip.src.asnum", Int, v);
-        }
-        if let Some(ref v) = g.city {
-            set_field!(ctx, scheme, "ip.src.city", Str, v);
-        }
-        if let Some(ref v) = g.continent {
-            set_field!(ctx, scheme, "ip.src.continent", Str, v);
-        }
-        if let Some(ref v) = g.country {
-            set_field!(ctx, scheme, "ip.src.country", Str, v);
-        }
-        set_field!(
-            ctx,
-            scheme,
-            "ip.src.is_in_european_union",
-            Bool,
-            g.is_in_european_union
-        );
-        if let Some(ref v) = g.postal_code {
-            set_field!(ctx, scheme, "ip.src.postal_code", Str, v);
-        }
-        if let Some(ref v) = g.region {
-            set_field!(ctx, scheme, "ip.src.region", Str, v);
-        }
-        if let Some(ref v) = g.region_code {
-            set_field!(ctx, scheme, "ip.src.region_code", Str, v);
-        }
-        if let Some(ref v) = g.timezone {
-            set_field!(ctx, scheme, "ip.src.timezone.name", Str, v);
-        }
-        if let Some(v) = g.metro_code {
-            set_field!(ctx, scheme, "ip.src.metro_code", Str, &v.to_string());
-        }
-        if let Some(v) = g.lat {
-            set_field!(ctx, scheme, "ip.src.lat", Str, &format!("{v}"));
-        }
-        if let Some(v) = g.lon {
-            set_field!(ctx, scheme, "ip.src.lon", Str, &format!("{v}"));
+    if !req.host().is_empty() {
+        fields.bytes("http.host", req.host());
+    }
+    for (field, name, separator) in [
+        ("http.user_agent", header::USER_AGENT, ", "),
+        ("http.referer", header::REFERER, ", "),
+        ("http.cookie", header::COOKIE, "; "),
+        (
+            "http.x_forwarded_for",
+            header::HeaderName::from_static("x-forwarded-for"),
+            ", ",
+        ),
+    ] {
+        if let Some(value) = joined(headers, &name, separator.as_bytes()) {
+            fields.bytes(field, value);
         }
     }
-
-    set_field!(ctx, scheme, "ssl", Bool, req.is_tls);
-
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.method",
-        Bytes,
-        req.method.as_bytes()
-    );
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.version",
-        Bytes,
-        req.version.as_bytes()
+    fields.pairs(
+        [
+            "http.request.headers",
+            "http.request.headers.names",
+            "http.request.headers.values",
+        ],
+        &header_pairs(headers),
     );
 
-    if let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) {
-        set_field!(
-            ctx,
-            scheme,
-            "http.request.timestamp.sec",
-            Int,
-            dur.as_secs()
-        );
-        set_field!(
-            ctx,
-            scheme,
-            "http.request.timestamp.msec",
-            Int,
-            dur.subsec_millis()
+    if fields.used.any_under("http.request.cookies")
+        && let Some(cookie) = joined(headers, &header::COOKIE, b"; ")
+    {
+        fields.pairs(
+            [
+                "http.request.cookies",
+                "http.request.cookies.names",
+                "http.request.cookies.values",
+            ],
+            &parse_cookies(&cookie),
         );
     }
-
-    if let Some(v) = get_header(&req.headers, "host") {
-        set_field!(ctx, scheme, "http.host", Str, v);
-    } else if !req.host.is_empty() {
-        set_field!(ctx, scheme, "http.host", Str, &req.host);
+    if let Some(languages) = joined(headers, &header::ACCEPT_LANGUAGE, b",") {
+        fields.set("http.request.accepted_languages", || {
+            array(parse_accept_language(&languages))
+        });
     }
 
-    if let Some(v) = get_header(&req.headers, "user-agent") {
-        set_field!(ctx, scheme, "http.user_agent", Str, v);
-    }
-    if let Some(v) = get_header(&req.headers, "referer") {
-        set_field!(ctx, scheme, "http.referer", Str, v);
-    }
-    if let Some(v) = get_header(&req.headers, "cookie") {
-        set_field!(ctx, scheme, "http.cookie", Str, v);
-    }
-    if let Some(v) = get_header(&req.headers, "x-forwarded-for") {
-        set_field!(ctx, scheme, "http.x_forwarded_for", Str, v);
-    }
-
-    let (header_names, header_values) = split_pairs(&req.headers);
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.headers",
-        MapArr,
-        req.headers.iter().map(|(k, v)| (k.as_str(), v.as_str()))
-    );
-    set_field!(ctx, scheme, "http.request.headers.names", Arr, header_names);
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.headers.values",
-        Arr,
-        header_values
-    );
-
-    if let Some(v) = get_header(&req.headers, "cookie") {
-        let cookies = parse_cookies(v);
-        let (cookie_names, cookie_values) = split_pairs(&cookies);
-        set_field!(ctx, scheme, "http.request.cookies", MapArr, cookies);
-        set_field!(ctx, scheme, "http.request.cookies.names", Arr, cookie_names);
-        set_field!(
-            ctx,
-            scheme,
-            "http.request.cookies.values",
-            Arr,
-            cookie_values
+    fields.set("http.request.full_uri", || {
+        LhsValue::Bytes(req.full_uri().into())
+    });
+    fields.bytes("http.request.uri", req.path_and_query().as_bytes());
+    fields.bytes("http.request.uri.path", req.path());
+    fields.bytes("http.request.uri.path.extension", req.extension());
+    fields.bytes("http.request.uri.query", req.query());
+    if fields.used.any_under("http.request.uri.args") && !req.query().is_empty() {
+        let args = parse_form_urlencoded(req.query().as_bytes());
+        fields.pairs(
+            [
+                "http.request.uri.args",
+                "http.request.uri.args.names",
+                "http.request.uri.args.values",
+            ],
+            &args,
         );
     }
 
-    if let Some(v) = get_header(&req.headers, "accept-language") {
-        set_field!(
-            ctx,
-            scheme,
-            "http.request.accepted_languages",
-            Arr,
-            parse_accept_language(v)
-        );
-    }
-
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.full_uri",
-        Bytes,
-        req.full_uri.as_bytes()
-    );
-    set_field!(ctx, scheme, "http.request.uri", Str, &req.uri);
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.uri.path",
-        Bytes,
-        req.path.as_bytes()
-    );
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.uri.path.extension",
-        Bytes,
-        req.extension.as_bytes()
-    );
-    set_field!(
-        ctx,
-        scheme,
-        "http.request.uri.query",
-        Bytes,
-        req.query.as_bytes()
-    );
-
-    if !req.query.is_empty() {
-        let args = parse_form_urlencoded(req.query.as_bytes());
-        let (names, values) = split_pairs(&args);
-        set_field!(ctx, scheme, "http.request.uri.args", MapArr, args);
-        set_field!(ctx, scheme, "http.request.uri.args.names", Arr, names);
-        set_field!(ctx, scheme, "http.request.uri.args.values", Arr, values);
-    }
-
-    if let Some(v) = get_header(&req.headers, "content-type") {
-        set_field!(ctx, scheme, "http.request.body.mime", Str, v);
+    if let Some(mime) = first(headers, &header::CONTENT_TYPE) {
+        fields.bytes("http.request.body.mime", mime);
     }
     // Known before the body arrives, so header rules can refuse a large
     // upload without reading it. The body phase keeps this value.
-    if let Some(size) = declared_body_size(&req.headers) {
-        set_field!(ctx, scheme, "http.request.body.size", Int, size);
+    if let Some(size) = declared_body_size(headers) {
+        fields.int("http.request.body.size", size as i64);
+    }
+}
+
+fn geo_fields(fields: &mut FieldWriter<'_>, geo: &Geo) {
+    if let Some(asn) = geo.asn {
+        fields.int("ip.src.asnum", asn.into());
+    }
+    fields.bool("ip.src.is_in_european_union", geo.is_in_european_union);
+    for (name, value) in [
+        ("ip.src.city", &geo.city),
+        ("ip.src.continent", &geo.continent),
+        ("ip.src.country", &geo.country),
+        ("ip.src.postal_code", &geo.postal_code),
+        ("ip.src.region", &geo.region),
+        ("ip.src.region_code", &geo.region_code),
+        ("ip.src.timezone.name", &geo.timezone),
+    ] {
+        if let Some(value) = value {
+            fields.bytes(name, value);
+        }
+    }
+    for (name, value) in [
+        ("ip.src.metro_code", geo.metro_code.map(|v| v.to_string())),
+        ("ip.src.lat", geo.lat.map(|v| v.to_string())),
+        ("ip.src.lon", geo.lon.map(|v| v.to_string())),
+    ] {
+        if let Some(value) = value {
+            fields.bytes(name, value);
+        }
     }
 }
 
@@ -214,197 +152,185 @@ pub fn request_fields(ctx: &mut ExecutionContext<'static>, scheme: &Scheme, req:
 mod tests {
     use wirefilter_engine::{ExecutionContext, Scheme};
 
-    use super::request_fields;
-    use crate::waf::data::RequestData;
-    use crate::waf::populate::test_support::{check, context, empty_request, scheme};
+    use super::*;
+    use crate::request::Connection;
+    use crate::request::test_support::parts;
+    use crate::waf::populate::test_support::{check, populated};
 
-    fn populate(req: &RequestData) -> (Scheme, ExecutionContext<'static>) {
-        let scheme = scheme();
-        let mut ctx = context(&scheme);
-        request_fields(&mut ctx, &scheme, req);
-        (scheme, ctx)
+    fn request(uri: &str, headers: &[(&str, &[u8])]) -> Request {
+        Request::new(&parts("GET", uri, headers), Connection::default())
+    }
+
+    fn populate(req: &Request) -> (Scheme, ExecutionContext<'static>) {
+        populated(|fields| request_fields(fields, req))
+    }
+
+    fn with_headers(headers: &[(&str, &[u8])]) -> (Scheme, ExecutionContext<'static>) {
+        populate(&request("/", headers))
     }
 
     #[test]
     fn body_size_from_content_length() {
-        let size = |headers: &[(&str, &str)]| {
-            let headers: Vec<(String, String)> = headers
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-            crate::waf::populate::declared_body_size(&headers)
-        };
-        assert_eq!(size(&[("Content-Length", "42")]), Some(42));
+        let size =
+            |headers: &[(&str, &[u8])]| declared_body_size(&parts("GET", "/", headers).headers);
+        assert_eq!(size(&[("content-length", b"42")]), Some(42));
         assert_eq!(
-            size(&[("content-length", "7"), ("content-length", "7")]),
+            size(&[("content-length", b"7"), ("content-length", b"7")]),
             Some(7)
         );
-        assert_eq!(size(&[("content-length", "7, 7")]), Some(7));
+        assert_eq!(size(&[("content-length", b"7, 7")]), Some(7));
         assert_eq!(size(&[]), None);
-        assert_eq!(size(&[("content-length", "7, 8")]), None, "values disagree");
-        assert_eq!(size(&[("content-length", "-1")]), None);
-        assert_eq!(size(&[("content-length", "+5")]), None);
-        assert_eq!(size(&[("content-length", "")]), None);
         assert_eq!(
-            size(&[("content-length", "5"), ("transfer-encoding", "chunked")]),
+            size(&[("content-length", b"7, 8")]),
+            None,
+            "values disagree"
+        );
+        assert_eq!(size(&[("content-length", b"-1")]), None);
+        assert_eq!(size(&[("content-length", b"+5")]), None);
+        assert_eq!(size(&[("content-length", b"")]), None);
+        assert_eq!(
+            size(&[("content-length", b"5"), ("transfer-encoding", b"chunked")]),
             None,
             "transfer-encoding wins"
         );
 
         // The field is set already in the headers phase.
-        let mut req = empty_request();
-        req.headers
-            .push(("content-length".into(), "1048577".into()));
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, "http.request.body.size > 1048576"));
-        let (scheme, ctx) = populate(&empty_request());
+        let ctx = with_headers(&[("content-length", b"1048577")]);
+        assert!(check(&ctx, "http.request.body.size > 1048576"));
         assert!(
-            !check(&scheme, &ctx, "http.request.body.size >= 0"),
+            !check(&with_headers(&[]), "http.request.body.size >= 0"),
             "absent without the header"
         );
     }
 
     #[test]
-    fn host_from_header_case_insensitive() {
-        let mut req = empty_request();
-        req.headers.push(("HOST".into(), "example.com".into()));
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, r#"http.host == "example.com""#));
-    }
-
-    #[test]
-    fn host_falls_back_to_host_field() {
-        let mut req = empty_request();
-        req.host = "fallback.com".into();
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, r#"http.host == "fallback.com""#));
-    }
-
-    #[test]
-    fn method_and_tls_flag() {
-        let mut req = empty_request();
-        req.method = "GET".into();
-        req.is_tls = true;
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, r#"http.request.method == "GET""#));
-        assert!(check(&scheme, &ctx, "ssl"));
-    }
-
-    #[test]
-    fn query_string_parsed_into_args() {
-        let mut req = empty_request();
-        req.query = "a=1&b=two".into();
-        let (scheme, ctx) = populate(&req);
-        assert!(check(
-            &scheme,
-            &ctx,
-            r#"any(http.request.uri.args.names[*] == "a")"#
-        ));
-        assert!(check(
-            &scheme,
-            &ctx,
-            r#"any(http.request.uri.args.values[*] == "two")"#
-        ));
+    fn method_uri_and_tls_flag() {
+        let mut req = request("/a/x.php?a=1&b=two", &[("host", b"example.com")]);
+        req.conn.tls = true;
+        let ctx = populate(&req);
+        for expr in [
+            r#"http.request.method == "GET""#,
+            r#"http.request.version == "HTTP/1.1""#,
+            r#"http.host == "example.com""#,
+            r#"http.request.uri == "/a/x.php?a=1&b=two""#,
+            r#"http.request.uri.path.extension == "php""#,
+            r#"http.request.full_uri == "https://example.com/a/x.php?a=1&b=two""#,
+            "ssl",
+            r#"any(http.request.uri.args.names[*] == "a")"#,
+            r#"any(http.request.uri.args.values[*] == "two")"#,
+            r#"http.request.uri.args["b"][0] == "two""#,
+        ] {
+            assert!(check(&ctx, expr), "{expr}");
+        }
     }
 
     #[test]
     fn cookies_parsed() {
-        let mut req = empty_request();
-        req.headers
-            .push(("Cookie".into(), "sid=abc; theme=dark".into()));
-        let (scheme, ctx) = populate(&req);
+        let ctx = with_headers(&[("cookie", b"sid=abc; theme = dark;x;=y; e=a=b")]);
+        for expr in [
+            r#"http.request.cookies["sid"][0] == "abc""#,
+            r#"http.request.cookies["theme"][0] == "dark""#,
+            r#"http.request.cookies["e"][0] == "a=b""#,
+            "len(http.request.cookies.names) == 3",
+        ] {
+            assert!(check(&ctx, expr), "{expr}");
+        }
+    }
+
+    #[test]
+    fn cookies_split_over_several_headers_are_all_seen() {
+        let ctx = with_headers(&[("cookie", b"a=1"), ("cookie", b"b=evil")]);
+        for expr in [
+            r#"http.cookie == "a=1; b=evil""#,
+            r#"http.request.cookies["b"][0] == "evil""#,
+            r#"any(http.request.cookies.values[*] == "evil")"#,
+        ] {
+            assert!(check(&ctx, expr), "{expr}");
+        }
+    }
+
+    #[test]
+    fn repeated_headers_are_all_seen() {
+        let ctx = with_headers(&[("user-agent", b"Mozilla"), ("user-agent", b"sqlmap")]);
+        assert!(check(&ctx, r#"http.user_agent contains "sqlmap""#));
         assert!(check(
-            &scheme,
             &ctx,
-            r#"any(http.request.cookies.names[*] == "sid")"#
-        ));
-        assert!(check(
-            &scheme,
-            &ctx,
-            r#"any(http.request.cookies.values[*] == "dark")"#
+            r#"any(http.request.headers["user-agent"][*] == "sqlmap")"#
         ));
     }
 
     #[test]
-    fn header_arrays_and_named_fields() {
-        let mut req = empty_request();
-        req.headers.push(("User-Agent".into(), "curl/8.0".into()));
-        req.headers.push(("X-Test".into(), "val".into()));
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, r#"http.user_agent == "curl/8.0""#));
+    fn values_that_are_not_text_are_kept() {
+        let ctx = with_headers(&[
+            ("user-agent", b"sqlmap\xff"),
+            ("cookie", b"a=evil\xff"),
+            ("x-test", b"evil\xff"),
+        ]);
+        for expr in [
+            r#"http.user_agent contains "sqlmap""#,
+            r#"http.cookie contains "evil""#,
+            r#"any(http.request.cookies.values[*] contains "evil")"#,
+            r#"http.request.headers["x-test"][0] == "evil\xff""#,
+        ] {
+            assert!(check(&ctx, expr), "{expr}");
+        }
+    }
+
+    #[test]
+    fn header_arrays() {
+        let ctx = with_headers(&[("x-test", b"val"), ("x-test", b"two")]);
         assert!(check(
-            &scheme,
             &ctx,
-            r#"any(http.request.headers.names[*] == "X-Test")"#
+            r#"any(http.request.headers.names[*] == "x-test")"#
         ));
+        assert!(check(&ctx, "len(http.request.headers.names) == 1"));
         assert!(check(
-            &scheme,
             &ctx,
-            r#"any(http.request.headers.values[*] == "val")"#
+            r#"any(http.request.headers.values[*] == "two")"#
         ));
     }
 
     #[test]
     fn accept_language_parsed_dropping_qvalues() {
-        let mut req = empty_request();
-        req.headers
-            .push(("Accept-Language".into(), "en-US,en;q=0.9,fr".into()));
-        let (scheme, ctx) = populate(&req);
+        let ctx = with_headers(&[("accept-language", b"en-US,en;q=0.9,fr")]);
         assert!(check(
-            &scheme,
             &ctx,
             r#"any(http.request.accepted_languages[*] == "en-US")"#
         ));
         assert!(check(
-            &scheme,
             &ctx,
-            r#"any(http.request.accepted_languages[*] == "fr")"#
+            r#"any(http.request.accepted_languages[*] == "en")"#
         ));
     }
 
     #[test]
     fn content_type_sets_mime() {
-        let mut req = empty_request();
-        req.headers
-            .push(("Content-Type".into(), "application/json".into()));
-        let (scheme, ctx) = populate(&req);
+        let ctx = with_headers(&[("content-type", b"application/json")]);
         assert!(check(
-            &scheme,
             &ctx,
             r#"http.request.body.mime == "application/json""#
         ));
     }
 
     #[test]
-    fn eu_flag_follows_geo_data() {
-        use crate::waf::data::GeoData;
-        let geo = |country: &str, eu: bool| GeoData {
-            asn: None,
-            is_in_european_union: eu,
-            city: None,
-            continent: None,
-            country: Some(country.into()),
-            lat: None,
-            lon: None,
-            metro_code: None,
-            postal_code: None,
-            region: None,
-            region_code: None,
-            timezone: None,
-        };
-
-        let mut req = empty_request();
-        req.geo = Some(geo("FR", true));
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, "ip.src.is_in_european_union"));
-        assert!(check(
-            &scheme,
-            &ctx,
-            r#"ip.src.country == "FR" and ip.src.is_in_european_union"#
-        ));
-
-        req.geo = Some(geo("GB", false));
-        let (scheme, ctx) = populate(&req);
-        assert!(check(&scheme, &ctx, "not ip.src.is_in_european_union"));
+    fn geo_fields_follow_the_connection() {
+        let mut req = request("/", &[]);
+        req.conn.geo = Some(Geo {
+            asn: Some(3320),
+            country: Some("FR".into()),
+            is_in_european_union: true,
+            lat: Some(48.5),
+            ..Geo::default()
+        });
+        let ctx = populate(&req);
+        for expr in [
+            r#"ip.src.country == "FR" and ip.src.is_in_european_union"#,
+            "ip.src.asnum == 3320",
+            r#"ip.src.lat == "48.5""#,
+            r#"not ip.src.city == "Paris""#,
+        ] {
+            assert!(check(&ctx, expr), "{expr}");
+        }
+        assert!(!check(&with_headers(&[]), "ip.src.is_in_european_union"));
     }
 }

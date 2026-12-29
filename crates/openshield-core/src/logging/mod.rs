@@ -89,7 +89,7 @@ pub struct AuditLogEntry {
 /// What the WAF decided and why.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditWaf {
-    /// The terminal action: `pass`, `allow`, `block` or `challenge`.
+    /// The terminal action: `pass`, `allow` or `block`.
     pub action: String,
     /// The action was recorded but not enforced.
     #[serde(skip_serializing_if = "is_false")]
@@ -116,17 +116,21 @@ pub struct MatchedRule {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Headers(pub Vec<(String, Vec<String>)>);
 
-impl Headers {
-    pub fn group(pairs: &[(String, String)]) -> Self {
-        let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
-        for (name, value) in pairs {
-            let name = name.to_ascii_lowercase();
-            match grouped.iter_mut().find(|(n, _)| *n == name) {
-                Some((_, values)) => values.push(value.clone()),
-                None => grouped.push((name, vec![value.clone()])),
-            }
-        }
-        Self(grouped)
+impl From<&http::HeaderMap> for Headers {
+    fn from(headers: &http::HeaderMap) -> Self {
+        let values = |name| {
+            headers
+                .get_all(name)
+                .iter()
+                .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+                .collect()
+        };
+        Self(
+            headers
+                .keys()
+                .map(|name| (name.to_string(), values(name)))
+                .collect(),
+        )
     }
 }
 
@@ -147,7 +151,7 @@ pub struct AuditRequest {
     pub headers: Headers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    pub body_size: usize,
+    pub body_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,7 +160,7 @@ pub struct AuditResponse {
     pub headers: Headers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    pub body_size: usize,
+    pub body_size: u64,
 }
 
 fn is_false(b: &bool) -> bool {

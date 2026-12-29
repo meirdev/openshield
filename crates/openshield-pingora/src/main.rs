@@ -2,21 +2,26 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod access_log;
+mod client;
 mod config;
 mod proxy;
 mod reload;
+mod tls;
+mod upstream;
 
 use std::sync::Arc;
 
+use access_log::AccessLog;
 use clap::Parser;
 use config::ServerConfig;
-use log::{error, info};
+use log::{error, info, warn};
 use openshield_core::Waf;
 use openshield_core::geoip::GeoIp;
 use openshield_core::logging::FileSink;
+use pingora::listeners::tls::TlsSettings;
 use pingora::prelude::*;
 use pingora::proxy::http_proxy_service;
-use pingora::server::configuration::Opt as PingoraOpt;
+use pingora::server::configuration::{Opt as PingoraOpt, ServerConf};
 
 #[derive(Parser)]
 #[command(name = "openshield", version, about = "OpenShield proxy")]
@@ -32,24 +37,6 @@ struct Cli {
     /// Test config and exit
     #[arg(short, long)]
     test: bool,
-}
-
-fn parse_upstream(addr: &str) -> (String, u16, bool) {
-    let (addr, tls) = if let Some(rest) = addr.strip_prefix("https://") {
-        (rest, true)
-    } else if let Some(rest) = addr.strip_prefix("http://") {
-        (rest, false)
-    } else {
-        (addr, false)
-    };
-    let (host, port) = if let Some((h, p)) = addr.rsplit_once(':') {
-        (h.to_string(), p.parse::<u16>().expect("invalid port"))
-    } else if tls {
-        (addr.to_string(), 443)
-    } else {
-        (addr.to_string(), 80)
-    };
-    (host, port, tls)
 }
 
 fn main() {
@@ -71,90 +58,56 @@ fn main() {
     .init();
     info!("Config loaded from {:?}", cli.config);
 
-    let mut waf = match Waf::from_config(&config.waf) {
-        Ok(waf) => waf,
-        Err(e) => {
-            error!("Failed to initialize WAF: {}", e);
-            std::process::exit(1);
-        }
-    };
-    waf.set_body_settings(config.body.clone());
-    match FileSink::from_config(&config.audit_log) {
-        Ok(sink) => {
-            info!(
-                "Audit log: {} ({:?})",
-                config.audit_log.path.display(),
-                config.audit_log.format
-            );
-            waf.add_audit_sink(Box::new(sink));
-        }
-        Err(e) => {
-            error!(
-                "Failed to open audit log {}: {}",
-                config.audit_log.path.display(),
-                e
-            );
-            std::process::exit(1);
-        }
+    if let Err(e) = run(cli, config) {
+        error!("{e}");
+        std::process::exit(1);
     }
-    if let Some(geo) = &config.geoip {
-        match GeoIp::open(&geo.city_mmdb, &geo.asn_mmdb) {
-            Ok(geoip) => {
-                info!(
-                    "GeoIP loaded: city={:?}, asn={:?}",
-                    geo.city_mmdb, geo.asn_mmdb
-                );
-                waf.set_geoip(geoip);
-            }
-            Err(e) => {
-                error!("Failed to open MaxMind databases: {}", e);
-                std::process::exit(1);
-            }
-        }
-    }
-    let waf = Arc::new(waf);
+}
 
-    // Access log
+fn run(cli: Cli, config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let signals = reload::register()?;
+    let waf = build_waf(&config)?;
     let access_log =
-        match access_log::AccessLog::open(&config.logging.access_log, config.logging.format) {
-            Ok(log) => Arc::new(log),
-            Err(e) => {
-                error!(
-                    "Failed to open access log {:?}: {}",
-                    config.logging.access_log, e
-                );
-                std::process::exit(1);
-            }
-        };
+        AccessLog::open(&config.logging.access_log, config.logging.format).map_err(|e| {
+            format!(
+                "Failed to open access log {:?}: {e}",
+                config.logging.access_log
+            )
+        })?;
     info!(
         "Access log: {:?} ({:?})",
         config.logging.access_log, config.logging.format
     );
+    if let Some(tls) = &config.tls {
+        tls::check(tls)?;
+    }
 
-    // Upstream
-    let (upstream_host, upstream_port, upstream_tls) = parse_upstream(&config.upstream);
-    info!(
-        "Reverse proxy: {} -> {}:{} (tls={})",
-        config.listen, &upstream_host, upstream_port, upstream_tls
-    );
+    // Pingora binds in the background and only logs a failure, so find out
+    // here. On an upgrade the old process still holds the port.
+    if !cli.upgrade && !cli.test {
+        check_listen(&config.listen)
+            .map_err(|e| format!("Failed to listen on {}: {e}", config.listen))?;
+    }
 
     // Server
-    let mut conf = pingora::server::configuration::ServerConf::default();
-    conf.threads = config.workers.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-    });
-    if let Some(pool_size) = config.upstream_keepalive_pool {
-        conf.upstream_keepalive_pool_size = pool_size;
-    }
-    conf.pid_file = config.pid_file.clone();
-    conf.upgrade_sock = config.upgrade_sock.clone();
+    let defaults = ServerConf::default();
+    let conf = ServerConf {
+        threads: config.workers.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        }),
+        upstream_keepalive_pool_size: config
+            .upstream_keepalive_pool
+            .unwrap_or(defaults.upstream_keepalive_pool_size),
+        pid_file: config.pid_file.clone(),
+        upgrade_sock: config.upgrade_sock.clone(),
+        ..defaults
+    };
     info!(
         "Worker threads: {}, upstream keepalive pool: {}",
         conf.threads, conf.upstream_keepalive_pool_size
     );
-
     let pingora_opt = PingoraOpt {
         upgrade: cli.upgrade,
         daemon: false,
@@ -163,29 +116,28 @@ fn main() {
         conf: None,
     };
     let mut server = Server::new_with_opt_and_conf(Some(pingora_opt), conf);
+    // Exits here with `--test`.
     server.bootstrap();
 
-    let http_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .expect("HTTP client");
+    // Upstream
+    for upstream in &config.upstream {
+        info!("Reverse proxy: {} -> {upstream}", config.listen);
+    }
+    let upstreams = background_service("Upstreams", upstream::balancer(&config.upstream)?);
+
     let handler = proxy::ReverseProxyHandler {
         waf,
         access_log,
-        http_client,
-        upstream_tls,
-        upstream_host,
-        upstream_port,
+        trusted_proxies: config.trusted_proxies,
+        upstreams: upstreams.task(),
+        upstream_timeouts: config.upstream_timeouts,
     };
+    server.add_service(upstreams);
 
     let mut proxy_service = http_proxy_service(&server.configuration, handler);
-    if let Some(ref tls_cfg) = config.tls {
-        use pingora::listeners::tls::TlsSettings;
-        let mut tls_settings = TlsSettings::intermediate(
-            tls_cfg.cert.to_str().expect("invalid cert path"),
-            tls_cfg.key.to_str().expect("invalid key path"),
-        )
-        .expect("Failed to load TLS cert/key");
+    if let Some(tls) = &config.tls {
+        let mut tls_settings =
+            TlsSettings::intermediate(&tls.cert.to_string_lossy(), &tls.key.to_string_lossy())?;
         tls_settings.enable_h2();
         proxy_service.add_tls_with_settings(&config.listen, None, tls_settings);
         info!("Listening on {} (TLS)", config.listen);
@@ -195,16 +147,64 @@ fn main() {
     }
     server.add_service(proxy_service);
 
-    if let Some(ref metrics_cfg) = config.metrics {
-        if metrics_cfg.enabled {
-            let mut prom_service = pingora_prometheus::prometheus_http_service();
-            prom_service.add_tcp(&metrics_cfg.listen);
-            server.add_service(prom_service);
-            info!("Prometheus metrics at {}", metrics_cfg.listen);
-        }
+    if let Some(metrics) = config.metrics.filter(|m| m.enabled) {
+        let mut prom_service = pingora_prometheus::prometheus_http_service();
+        prom_service.add_tcp(&metrics.listen);
+        server.add_service(prom_service);
+        info!("Prometheus metrics at {}", metrics.listen);
     }
 
-    reload::start_reload_listener(cli.config.clone());
+    reload::start_reload_listener(signals, cli.config);
 
     server.run_forever();
+}
+
+/// Whether `listen` can be bound. The socket never listens, so that nobody
+/// can connect to it and take the proxy for running.
+fn check_listen(listen: &str) -> std::io::Result<()> {
+    use std::net::ToSocketAddrs;
+
+    use tokio::net::TcpSocket;
+
+    let mut result = Err(std::io::ErrorKind::AddrNotAvailable.into());
+    for addr in listen.to_socket_addrs()? {
+        let socket = if addr.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        socket.set_reuseaddr(true)?;
+        result = socket.bind(addr);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+fn build_waf(config: &ServerConfig) -> Result<Arc<Waf>, Box<dyn std::error::Error>> {
+    let audit_log = &config.audit_log;
+    let sink = FileSink::from_config(audit_log)
+        .map_err(|e| format!("Failed to open audit log {:?}: {e}", audit_log.path))?;
+    info!("Audit log: {:?} ({:?})", audit_log.path, audit_log.format);
+
+    let mut builder = Waf::builder(&config.waf)
+        .body_settings(config.body.clone())
+        .audit_sink(sink);
+    if let Some(geo) = &config.geoip {
+        let geoip = GeoIp::open(&geo.city_mmdb, &geo.asn_mmdb)
+            .map_err(|e| format!("Failed to open MaxMind databases: {e}"))?;
+        info!(
+            "GeoIP loaded: city={:?}, asn={:?}",
+            geo.city_mmdb, geo.asn_mmdb
+        );
+        builder = builder.geoip(geoip);
+    }
+    let waf = builder
+        .build()
+        .map_err(|e| format!("Failed to initialize WAF: {e}"))?;
+    if waf.uses_geo() && config.geoip.is_none() {
+        warn!("Rules read ip.src.* fields, but without 'geoip' those are never set");
+    }
+    Ok(waf)
 }

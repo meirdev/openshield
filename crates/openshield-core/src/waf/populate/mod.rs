@@ -1,112 +1,66 @@
+//! Turning a request and its response into field values.
+
 mod jwt;
 mod request_body;
 mod request_headers;
 mod response_body;
 mod response_headers;
 
-use std::collections::HashMap;
+use std::borrow::Cow;
 
+use http::{HeaderMap, HeaderName, header};
 pub use jwt::jwt_fields;
-pub use request_body::{body_fields, multipart_fields};
+pub use request_body::body_fields;
 pub use request_headers::request_fields;
 pub use response_body::response_body_fields;
 pub use response_headers::response_fields;
-use wirefilter_engine::{Bytes as WfBytes, TypedArray, TypedMap};
 
-macro_rules! set_field {
-    ($ctx:expr, $scheme:expr, $name:expr, Str, $val:expr) => {
-        set_field!($ctx, $scheme, $name, Bytes, ($val).as_bytes())
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, Bytes, $val:expr) => {
-        set_field!($ctx, $scheme, $name, LhsValue::Bytes($val.to_vec().into()))
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, Int, $val:expr) => {
-        set_field!($ctx, $scheme, $name, LhsValue::Int($val as i64))
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, Bool, $val:expr) => {
-        set_field!($ctx, $scheme, $name, LhsValue::Bool($val))
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, Ip, $val:expr) => {
-        set_field!($ctx, $scheme, $name, LhsValue::Ip($val))
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, Arr, $val:expr) => {
-        set_field!(
-            $ctx,
-            $scheme,
-            $name,
-            $crate::waf::populate::owned_array($val)
-        )
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, MapArr, $val:expr) => {
-        set_field!(
-            $ctx,
-            $scheme,
-            $name,
-            $crate::waf::populate::owned_map_of_arrays($val)
-        )
-    };
-    ($ctx:expr, $scheme:expr, $name:expr, $value:expr) => {
-        if let Ok(field) = $scheme.get_field($name) {
-            let _ = $ctx.set_field_value(field, $value);
-        }
-    };
+fn first<'h>(headers: &'h HeaderMap, name: &HeaderName) -> Option<&'h [u8]> {
+    headers.get(name).map(|v| v.as_bytes())
 }
 
-pub(crate) use set_field;
-
-pub fn owned_array(
-    items: impl IntoIterator<Item = String>,
-) -> TypedArray<'static, WfBytes<'static>> {
-    TypedArray::from_iter(items.into_iter().map(|s| WfBytes::from(s.into_bytes())))
-}
-
-pub fn owned_map_of_arrays<K: AsRef<str>, V: AsRef<str>>(
-    pairs: impl IntoIterator<Item = (K, V)>,
-) -> TypedMap<'static, TypedArray<'static, WfBytes<'static>>> {
-    let mut groups: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
-    for (k, v) in pairs {
-        groups
-            .entry(k.as_ref().to_string())
-            .or_default()
-            .push(v.as_ref().as_bytes().to_vec());
+/// Every value of a header that may be sent on several lines, joined the
+/// way the recipient would. HTTP/2 clients split `cookie` like this.
+fn joined<'h>(
+    headers: &'h HeaderMap,
+    name: &HeaderName,
+    separator: &[u8],
+) -> Option<Cow<'h, [u8]>> {
+    let mut values = headers.get_all(name).iter().map(|v| v.as_bytes());
+    let first = values.next()?;
+    let mut joined = Cow::Borrowed(first);
+    for value in values {
+        let joined = joined.to_mut();
+        joined.extend_from_slice(separator);
+        joined.extend_from_slice(value);
     }
-    let mut map = TypedMap::new();
-    for (k, values) in groups {
-        let arr: TypedArray<'static, WfBytes<'static>> =
-            TypedArray::from_iter(values.into_iter().map(WfBytes::from));
-        map.insert(WfBytes::from(k.into_bytes()), arr);
-    }
-    map
+    Some(joined)
 }
 
-pub fn parse_form_urlencoded(input: &[u8]) -> Vec<(String, String)> {
-    form_urlencoded::parse(input)
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+/// Header names and values as they were sent, one pair per line.
+fn header_pairs(headers: &HeaderMap) -> Vec<(&str, &[u8])> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()))
         .collect()
 }
 
-pub fn get_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.as_str())
+fn parse_form_urlencoded(input: &[u8]) -> Vec<(String, String)> {
+    form_urlencoded::parse(input).into_owned().collect()
 }
 
 /// The body size the client declared in `Content-Length`. `None` when the
 /// header is absent or invalid, when repeated values disagree, or when
 /// `Transfer-Encoding` is present, since that takes precedence over it.
-pub fn declared_body_size(headers: &[(String, String)]) -> Option<u64> {
-    if get_header(headers, "transfer-encoding").is_some() {
+pub fn declared_body_size(headers: &HeaderMap) -> Option<u64> {
+    if headers.contains_key(header::TRANSFER_ENCODING) {
         return None;
     }
     let mut size = None;
-    for (name, value) in headers {
-        if !name.eq_ignore_ascii_case("content-length") {
-            continue;
-        }
+    for value in headers.get_all(header::CONTENT_LENGTH) {
         // A repeated header, or a list in one, is valid only if every value
         // is the same.
-        for item in value.split(',') {
+        for item in value.to_str().ok()?.split(',') {
             let item = item.trim();
             if item.is_empty() || !item.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
@@ -121,57 +75,28 @@ pub fn declared_body_size(headers: &[(String, String)]) -> Option<u64> {
     size
 }
 
-pub(crate) fn dedup(items: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::with_capacity(items.len());
-    items
-        .into_iter()
-        .filter(|s| seen.insert(s.clone()))
-        .collect()
-}
-
-pub(crate) fn split_pairs(pairs: &[(String, String)]) -> (Vec<String>, Vec<String>) {
-    let names = dedup(pairs.iter().map(|(k, _)| k.clone()).collect());
-    let values = pairs.iter().map(|(_, v)| v.clone()).collect();
-    (names, values)
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
     use wirefilter_engine::{ExecutionContext, Scheme};
 
-    use crate::waf::data::RequestData;
+    use crate::waf::fields::{FieldWriter, UsedFields};
 
-    pub fn scheme() -> Scheme {
-        crate::waf::scheme::build(&[])
-    }
-
-    /// A fresh context for populating fields. The scheme is cloned internally,
-    /// so the returned context is self-contained (`'static` values).
-    pub fn context(scheme: &Scheme) -> ExecutionContext<'static> {
-        crate::waf::scheme::new_context(scheme)
-    }
-
-    /// A `RequestData` with everything empty/defaulted — tests set only the
-    /// fields they care about.
-    pub fn empty_request() -> RequestData {
-        RequestData {
-            client_ip: None,
-            is_tls: false,
-            method: String::new(),
-            version: String::new(),
-            host: String::new(),
-            full_uri: String::new(),
-            uri: String::new(),
-            path: String::new(),
-            query: String::new(),
-            extension: String::new(),
-            headers: Vec::new(),
-            geo: None,
-        }
+    /// A context with whatever `populate` writes, and its scheme.
+    pub fn populated(
+        populate: impl FnOnce(&mut FieldWriter<'_>),
+    ) -> (Scheme, ExecutionContext<'static>) {
+        let scheme = crate::waf::scheme::build(&[]);
+        let mut ctx = crate::waf::scheme::new_context(&scheme);
+        populate(&mut FieldWriter {
+            ctx: &mut ctx,
+            scheme: &scheme,
+            used: &UsedFields::all(),
+        });
+        (scheme, ctx)
     }
 
     /// Evaluate a boolean expression against a populated context.
-    pub fn check(scheme: &Scheme, ctx: &ExecutionContext<'static>, expr: &str) -> bool {
+    pub fn check((scheme, ctx): &(Scheme, ExecutionContext<'static>), expr: &str) -> bool {
         scheme
             .parse(expr)
             .expect("expression should parse")

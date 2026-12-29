@@ -9,15 +9,15 @@ A rule's `phase` selects the data and point in the lifecycle at which it runs. T
 
 | Phase              | Runs when                         | Available                                                                                                          | Can                                      |
 | ------------------ | --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `request_headers`  | The request headers arrive        | Client IP and GeoIP, URI, headers, cookies, query arguments, JWT results and claims                                | Block, allow, challenge, log, score      |
+| `request_headers`  | The request headers arrive        | Client IP and GeoIP, URI, headers, cookies, query arguments, JWT results and claims                                | Block, allow, log, score                 |
 | `request_body`     | Body inspection finishes          | Everything above, plus the raw body, form fields and multipart parts                                               | Block, allow, log, score                 |
-| `response_headers` | The upstream's headers arrive     | Everything above, plus the response status and headers                                                             | Log, score                               |
+| `response_headers` | The upstream's headers arrive     | Everything above, plus the response status and headers                                                             | Block, allow, log, score                 |
 | `response_body`    | Response body inspection finishes | Everything above, plus the response body                                                                           | Replace or suppress the body, log, score |
 | `logging`          | The request is complete           | Everything collected                                                                                               | Log, score                               |
 
-A block in a request phase sends the rule's response instead of forwarding the request body. The proxy does not enforce block verdicts from `response_headers` or `logging`. A `response_body` block changes the remaining body, while the client keeps the upstream's status and headers.
+A block in a request phase sends the rule's response instead of forwarding the request body. In `response_headers` it replaces the whole response, since nothing has reached the client yet. A `response_body` block changes the remaining body, while the client keeps the upstream's status and headers.
 
-Although the table describes effects supported by the supplied hosts, a terminal action (`block`, `allow`, or `challenge`) stops phase evaluation even where its verdict is ignored. For that reason, use `log` or `score` to observe traffic in response-header and logging phases, and place challenges in `request_headers`.
+A block in `logging` comes too late to have an effect, but like every terminal action it still ends the phase, so use `log` or `score` there.
 
 Body phases evaluate at end of stream or when partial processing reaches the inspection limit; they do not necessarily see the entire body. `request_body` also runs for requests without a body, which matters for [scores](../scores/) built from header rules. See [Body inspection](../../configuration/body-inspection/) for buffering and truncation.
 

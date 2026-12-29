@@ -7,7 +7,7 @@ sidebar:
 
 When a configuration contains active `request_body` rules, OpenShield holds request data until those rules can evaluate it. Without them, the proxy streams the body while retaining a capped copy for fields and audit logging. To hold and enforce rules on response bodies as well, enable `inspect_response_body` and add `response_body` rules.
 
-These are server keys: they bound the memory each request may use and how long the other side waits for a verdict. Rules never see the limits themselves, only whether a body was cut short. When embedding the [library](../../hosts/library/), pass them with `Waf::set_body_settings`.
+These are server keys: they bound the memory each request may use and how long the other side waits for a verdict. Rules never see the limits themselves, only whether a body was cut short. When embedding the [library](../../hosts/library/), pass them with `WafBuilder::body_settings`.
 
 | Setting                    | Default           | Purpose                                     |
 | -------------------------- | ----------------- | ------------------------------------------- |
@@ -35,6 +35,16 @@ Because this is a rule, an earlier terminal match can skip it, and detection-onl
 ## Body sizes and truncation
 
 The `.raw` fields contain the retained bytes, and `.truncated` indicates whether the buffer omitted any received data.
+
+Bodies are inspected as they were sent. OpenShield does not decompress them, so rules cannot match text inside a body with a `Content-Encoding` such as `gzip`. If your application accepts compressed requests that the rules must see, refuse them:
+
+```yaml
+- id: no-compressed-requests
+  action: block
+  expression: 'has_key(http.request.headers, "content-encoding")'
+  action_parameters:
+    response: { status_code: 415, content: "compressed requests are not accepted" }
+```
 
 `http.request.body.size` is the size the client declared in `Content-Length`, as in Cloudflare, so it is the full size even when the body is truncated. It is set already in `request_headers`, which lets a header rule refuse a large upload before the body is read:
 

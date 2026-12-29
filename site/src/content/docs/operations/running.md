@@ -11,9 +11,9 @@ sidebar:
 openshield --test -c config.yaml
 ```
 
-Run this command with the service's working directory and permissions so file resolution and access checks match production. It loads the configuration, compiles active rules, initializes WAF resources, and opens log destinations before exiting without binding a listener.
+Run this command with the service's working directory and permissions so file resolution and access checks match production. It loads the configuration, compiles active rules, initializes WAF resources, loads the TLS certificate and key, and opens log destinations before exiting without binding a listener.
 
-The check does not test upstream connectivity or load the listener's TLS certificate and key. Verify those separately when changing them.
+The check does not test upstream connectivity.
 
 ## Start
 
@@ -26,12 +26,12 @@ The process stays in the foreground; run it under systemd or another supervisor.
 ## Reload
 
 ```bash
-openshield --test -c config.yaml && kill -HUP "$(cat /tmp/openshield.pid)"
+kill -HUP "$(cat /tmp/openshield.pid)"
 ```
 
-Use the running service's configuration path and `pid_file` in this command. After validation succeeds, `SIGHUP` spawns a replacement with `--upgrade` and signals the old process to transfer listening sockets through `upgrade_sock` before draining its connections.
+On `SIGHUP` the proxy first runs the same check as `--test` on its configuration file. If it fails, the error is logged and the running process carries on unchanged. Otherwise it spawns a replacement with `--upgrade` and transfers the listening sockets to it through `upgrade_sock` before draining its connections.
 
-**There is no readiness check before the old process is signaled**, so a failed replacement is not guaranteed to leave the old process serving. Validate first, keep listener and upgrade-socket settings consistent across the handoff, and check startup logs to confirm that the new process accepts requests.
+The check cannot foresee everything, so keep listener and upgrade-socket settings consistent across the handoff, and check startup logs to confirm that the new process accepts requests.
 
 Because the replacement is a new process, its rate-limit counters start from zero.
 
@@ -47,4 +47,4 @@ At `debug`, OpenShield logs each rule match and why JWTs were rejected.
 
 ## Exit codes
 
-Configuration and WAF initialization failures exit with `1`. Other startup failures, such as an invalid upstream port or unreadable TLS files, can exit differently. Treat any non-zero exit as a failure and check stderr.
+Startup failures exit with `1`: an invalid configuration, unreadable files, or a `listen` address that is not available. The reason is on stderr.

@@ -79,7 +79,7 @@ fn write_headers(out: &mut String, mark: char, headers: &Headers) {
     }
 }
 
-fn write_body(out: &mut String, mark: char, body: Option<&str>, size: usize) {
+fn write_body(out: &mut String, mark: char, body: Option<&str>, size: u64) {
     use std::fmt::Write as _;
     let Some(body) = body else {
         if size > 0 {
@@ -119,6 +119,14 @@ mod tests {
     use super::super::{AuditRequest, AuditResponse, AuditWaf, MatchedRule};
     use super::*;
 
+    fn headers(lines: &[(&str, &str)]) -> Headers {
+        let mut builder = http::Response::builder();
+        for (name, value) in lines {
+            builder = builder.header(*name, *value);
+        }
+        Headers::from(builder.body(()).unwrap().headers())
+    }
+
     fn entry() -> AuditLogEntry {
         AuditLogEntry {
             request_id: "7f3c".into(),
@@ -150,18 +158,18 @@ mod tests {
                 host: "example.com".into(),
                 path: "/admin".into(),
                 query: "x=1".into(),
-                headers: Headers::group(&[
-                    ("content-type".to_string(), "text/plain".to_string()),
-                    ("user-agent".to_string(), "curl".to_string()),
-                    ("Cookie".to_string(), "a=1".to_string()),
-                    ("cookie".to_string(), "b=2".to_string()),
+                headers: headers(&[
+                    ("content-type", "text/plain"),
+                    ("user-agent", "curl"),
+                    ("Cookie", "a=1"),
+                    ("cookie", "b=2"),
                 ]),
                 body: Some("pay\nload".into()),
                 body_size: 8,
             },
             response: Some(AuditResponse {
                 status: 418,
-                headers: Headers::group(&[("content-type".to_string(), "text/plain".to_string())]),
+                headers: headers(&[("content-type", "text/plain")]),
                 body: None,
                 body_size: 4,
             }),
@@ -217,7 +225,7 @@ mod tests {
         let body = "é".repeat(400); // 800 bytes
         let mut e = entry();
         e.request.body = Some(body.clone());
-        e.request.body_size = body.len();
+        e.request.body_size = body.len() as u64;
         let text = String::from_utf8(TextFormatter.format(&e)).unwrap();
         let line = text.lines().find(|l| l.starts_with("  > body")).unwrap();
         assert!(line.ends_with('…'));

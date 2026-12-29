@@ -1,23 +1,25 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use log::{debug, warn};
-use wirefilter_engine::Scheme;
+use wirefilter_engine::{Filter, FilterValue, Scheme};
 
 use crate::config;
 use crate::waf::engine::{Action, CompiledRule, Engine, Phase};
+use crate::waf::fields::UsedFields;
 use crate::waf::functions::RuleCompiler;
 use crate::waf::payload;
 use crate::waf::ratelimit::RateLimitManager;
 
 /// Compile the root rulesets from config into an Engine, expanding
-/// `execute` rules in place.
+/// `execute` rules in place. The fields the rules read are added to `used`.
 pub fn compile(
     config: &config::WafConfig,
     scheme: &Scheme,
-    existing_mgr: Option<RateLimitManager>,
+    mut mgr: RateLimitManager,
+    used: &mut UsedFields,
 ) -> Result<Engine, Box<dyn std::error::Error>> {
     let mut rules = Vec::new();
-    let mut mgr = existing_mgr.unwrap_or_else(RateLimitManager::new);
 
     let mut executed = HashSet::new();
 
@@ -45,7 +47,9 @@ pub fn compile(
                     .find(|r| r.name == id)
                     .ok_or_else(|| format!("rule '{}': unknown ruleset '{}'", rule_cfg.id, id))?;
                 let overrides = params.and_then(|p| p.overrides.clone()).unwrap_or_default();
-                let guard = Some(rule_cfg.expression.as_str());
+                let (guard, guard_fields) = parse_expression(rule_cfg, scheme)?;
+                used.extend(guard_fields);
+                let guard = Arc::new(guard);
 
                 debug!("Expanding ruleset '{}' via rule '{}'", id, rule_cfg.id);
                 executed.insert(id);
@@ -55,7 +59,10 @@ pub fn compile(
                         debug!("  skipping disabled rule '{}'", rs_rule.id);
                         continue;
                     }
-                    rules.push(compile_rule(rs_rule, &action, guard, scheme, &mut mgr)?);
+                    let guard = Some(Arc::clone(&guard));
+                    rules.push(compile_rule(
+                        rs_rule, &action, guard, scheme, &mut mgr, used,
+                    )?);
                 }
                 continue;
             }
@@ -66,6 +73,7 @@ pub fn compile(
                 None,
                 scheme,
                 &mut mgr,
+                used,
             )?);
         }
     }
@@ -83,25 +91,19 @@ pub fn compile(
 }
 
 /// Compile a single rule. `action` may differ from `rule_cfg.action` when an
-/// `execute` override applies; `guard` is ANDed onto the rule's expression.
+/// `execute` override applies; `guard` is that rule's expression.
 fn compile_rule(
     rule_cfg: &config::RuleConfig,
     action: &config::Action,
-    guard: Option<&str>,
+    guard: Option<Arc<Filter>>,
     scheme: &Scheme,
     mgr: &mut RateLimitManager,
+    used: &mut UsedFields,
 ) -> Result<CompiledRule, Box<dyn std::error::Error>> {
     debug!("Compiling rule '{}'", rule_cfg.id);
 
-    let expression = match guard {
-        Some(g) => format!("({}) and ({})", g, rule_cfg.expression),
-        None => rule_cfg.expression.clone(),
-    };
-    let ast = scheme
-        .parse(&expression)
-        .map_err(|e| format!("Failed to parse rule '{}': {}", rule_cfg.id, e))?;
-    let log_fields = payload::referenced_fields(&ast);
-    let filter = ast.compile_with_compiler(&mut RuleCompiler::new(scheme));
+    let (filter, log_fields) = parse_expression(rule_cfg, scheme)?;
+    used.extend(log_fields.iter().cloned());
 
     let phase = convert_phase(&rule_cfg.phase);
     let action = convert_action(rule_cfg, action)?;
@@ -109,10 +111,10 @@ fn compile_rule(
     let ratelimit_characteristics = if let Some(ref rl_cfg) = rule_cfg.ratelimit {
         mgr.add_rule(&rule_cfg.id, rl_cfg);
         debug!(
-            "  rate limit: {}/{} per {}s",
+            "  rate limit: {} per {}s, then {}s of mitigation",
             rl_cfg.requests_per_period, rl_cfg.period, rl_cfg.mitigation_timeout
         );
-        Some(rl_cfg.characteristics.clone())
+        Some(compile_characteristics(rule_cfg, rl_cfg, scheme, used)?)
     } else {
         None
     };
@@ -122,10 +124,53 @@ fn compile_rule(
         phase,
         action,
         filter,
+        guard,
         ratelimit_characteristics,
         log_fields,
         logging: rule_cfg.logging.enabled,
     })
+}
+
+/// Compile a rule's expression, and list the fields it reads.
+fn parse_expression(
+    rule: &config::RuleConfig,
+    scheme: &Scheme,
+) -> Result<(Filter, Vec<String>), String> {
+    let ast = scheme
+        .parse(&rule.expression)
+        .map_err(|e| format!("Failed to parse rule '{}': {}", rule.id, e))?;
+    let fields = payload::referenced_fields(&ast);
+    let filter = ast.compile_with_compiler(&mut RuleCompiler::new(scheme));
+    Ok((filter, fields))
+}
+
+/// Compile the expressions whose values select a rule's counter; `ip.src`
+/// when none are given.
+fn compile_characteristics(
+    rule: &config::RuleConfig,
+    ratelimit: &config::RateLimitConfig,
+    scheme: &Scheme,
+    used: &mut UsedFields,
+) -> Result<Vec<FilterValue>, String> {
+    let default = ["ip.src".to_string()];
+    let expressions = if ratelimit.characteristics.is_empty() {
+        &default[..]
+    } else {
+        &ratelimit.characteristics
+    };
+    expressions
+        .iter()
+        .map(|expression| {
+            let ast = scheme.parse_value(expression).map_err(|e| {
+                format!(
+                    "rule '{}': rate limit characteristic '{expression}': {e}",
+                    rule.id
+                )
+            })?;
+            used.extend(payload::value_fields(&ast));
+            Ok(ast.compile_with_compiler(&mut RuleCompiler::new(scheme)))
+        })
+        .collect()
 }
 
 fn convert_phase(phase: &config::Phase) -> Phase {
@@ -174,7 +219,6 @@ fn convert_action(
                 .ok_or_else(|| format!("rule '{}' has action 'score' but no increment", rule.id))?;
             Action::Score { increment }
         }
-        config::Action::Challenge => Action::Challenge,
         config::Action::Execute => {
             return Err(format!("rule '{}': nested execute is not supported", rule.id).into());
         }
@@ -188,7 +232,19 @@ mod tests {
     fn load(yaml: &str) -> Result<Engine, Box<dyn std::error::Error>> {
         let cfg: config::WafConfig = serde_saphyr::from_str(yaml)?;
         let scheme = crate::waf::scheme::build(&cfg.token_ids());
-        compile(&cfg, &scheme, None)
+        compile_all(&cfg, &scheme)
+    }
+
+    fn compile_all(
+        cfg: &config::WafConfig,
+        scheme: &Scheme,
+    ) -> Result<Engine, Box<dyn std::error::Error>> {
+        compile(
+            cfg,
+            scheme,
+            RateLimitManager::new(),
+            &mut UsedFields::default(),
+        )
     }
 
     const BASE: &str = r#"
@@ -289,41 +345,134 @@ rulesets:
             rules:
               - id: "3"
                 enabled: true
-                action: challenge
+                action: allow
 "#
         ))
         .unwrap();
         let rules = engine.rules_in(&Phase::RequestHeaders);
         assert_eq!(ids(&engine), vec!["1", "3"]);
         assert!(matches!(rules[0].action, Action::Log));
-        assert!(matches!(rules[1].action, Action::Challenge));
+        assert!(matches!(rules[1].action, Action::Allow));
     }
 
-    #[test]
-    fn execute_guard_expression_is_anded_onto_each_rule() {
-        let engine = load(&format!(
-            r#"{BASE}
+    /// A root rule running `crs` when `guard` matches.
+    fn guarded(guard: &str, crs_rules: &str) -> String {
+        format!(
+            r#"
+rulesets:
+  - name: crs
+    rules:
+{crs_rules}
   - name: main
     kind: root
     rules:
-      - id: run
-        action: execute
-        expression: 'http.host == "guarded"'
-        action_parameters:
-          id: crs
+      - {{id: run, action: execute, expression: '{guard}', action_parameters: {{id: crs}}}}
 "#
-        ))
-        .unwrap();
-        let rules = engine.rules_in(&Phase::RequestHeaders);
-        assert_eq!(rules.len(), 2);
-        for r in rules {
-            assert!(
-                r.log_fields.iter().any(|f| f == "http.host"),
-                "rule {} should reference guard field: {:?}",
-                r.id,
-                r.log_fields
-            );
+        )
+    }
+
+    /// The IDs of the rules that match a request for `path`.
+    fn matches_for(yaml: &str, path: &str) -> Vec<String> {
+        let cfg: config::WafConfig = serde_saphyr::from_str(yaml).unwrap();
+        let scheme = crate::waf::scheme::build(&[]);
+        let engine = compile_all(&cfg, &scheme).unwrap();
+        let mut ctx = crate::waf::scheme::new_context(&scheme);
+        ctx.set_field_value_from_name("http.request.uri.path", path.to_string())
+            .unwrap();
+        let mut matched = Vec::new();
+        engine.evaluate(&Phase::RequestHeaders, &mut ctx, &mut 0, &mut matched);
+        matched.into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn execute_expression_guards_each_rule() {
+        let yaml = guarded(
+            r#"http.request.uri.path contains "a""#,
+            r#"      - {id: "1", action: log, expression: 'http.request.uri.path contains "1"'}
+      - {id: "2", action: log, expression: 'http.request.uri.path contains "2"'}"#,
+        );
+        assert_eq!(matches_for(&yaml, "/a12"), ["1", "2"]);
+        assert_eq!(matches_for(&yaml, "/a2"), ["2"]);
+        assert!(matches_for(&yaml, "/12").is_empty());
+    }
+
+    #[test]
+    fn execute_expression_is_evaluated_once() {
+        // The first rule changes what the guard would say now, but the
+        // ruleset is already running.
+        let yaml = guarded(
+            "waf.score == 0",
+            r#"      - {id: up, action: score, expression: "true", action_parameters: {increment: 5}}
+      - {id: after, action: log, expression: "waf.score == 5"}"#,
+        );
+        assert_eq!(matches_for(&yaml, "/"), ["up", "after"]);
+    }
+
+    #[test]
+    fn rate_limit_characteristics_are_checked() {
+        let compile = |characteristics: &str| {
+            load(&format!(
+                r#"
+rulesets:
+  - name: main
+    kind: root
+    rules:
+      - id: rl
+        action: block
+        expression: "true"
+        ratelimit: {{characteristics: ['{characteristics}'], period: 60, requests_per_period: 1}}
+"#
+            ))
+        };
+        for valid in [
+            "ip.src",
+            r#"http.request.headers["x-api-key"]"#,
+            r#"http.request.headers["x-api-key"][0]"#,
+            "lower(http.host)",
+        ] {
+            assert!(compile(valid).is_ok(), "{valid}");
         }
+        let err = compile("ip.source").err().unwrap().to_string();
+        assert!(
+            err.contains("rule 'rl'") && err.contains("ip.source"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rate_limits_count_each_value_separately() {
+        let cfg: config::WafConfig = serde_saphyr::from_str(
+            r#"
+rulesets:
+  - name: main
+    kind: root
+    rules:
+      - id: rl
+        action: log
+        expression: "true"
+        ratelimit:
+          characteristics: ['http.request.uri.args["a"]', 'http.request.uri.args["b"]']
+          period: 60
+          requests_per_period: 1
+"#,
+        )
+        .unwrap();
+        let scheme = crate::waf::scheme::build(&[]);
+        let engine = compile_all(&cfg, &scheme).unwrap();
+        let limited = |name: &str| {
+            let mut ctx = crate::waf::scheme::new_context(&scheme);
+            let args = crate::waf::fields::map_of_arrays([(name, "1")]);
+            ctx.set_field_value_from_name("http.request.uri.args", args)
+                .unwrap();
+            let mut matched = Vec::new();
+            engine.evaluate(&Phase::RequestHeaders, &mut ctx, &mut 0, &mut matched);
+            !matched.is_empty()
+        };
+        assert!(!limited("a"));
+        assert!(!limited("b"), "a=1 and b=1 are different keys");
+        assert!(!limited("c"), "so is having neither");
+        assert!(limited("a"));
+        assert!(limited("c"));
     }
 
     #[test]
@@ -342,7 +491,7 @@ rulesets:
         ))
         .unwrap();
         let scheme = crate::waf::scheme::build(&cfg.token_ids());
-        let engine = compile(&cfg, &scheme, None).unwrap();
+        let engine = compile_all(&cfg, &scheme).unwrap();
 
         // The constant is not a payload field.
         let rules = engine.rules_in(&Phase::RequestHeaders);
@@ -373,7 +522,10 @@ rulesets:
     fn jwt_rules_gate_requests_on_token_and_claims() {
         use serde_json::json;
 
+        use crate::request::test_support::parts;
+        use crate::request::{Connection, Request};
         use crate::waf::engine::RuleAction;
+        use crate::waf::fields::FieldWriter;
         use crate::waf::jwt::JwtValidator;
         use crate::waf::jwt::test_support::hs256_token;
         use crate::waf::populate;
@@ -389,20 +541,25 @@ rulesets:
 "#,
         );
         let scheme = crate::waf::scheme::build(&cfg.token_ids());
-        let engine = compile(&cfg, &scheme, None).unwrap();
+        let engine = compile_all(&cfg, &scheme).unwrap();
         let jwt = JwtValidator::new(&cfg.token_configurations, &scheme).unwrap();
 
         // The ID of the rule that blocks the request, if any.
         let blocked_by = |path: &str, authorization: Option<&str>| {
-            let mut req = populate::test_support::empty_request();
-            req.path = path.into();
-            if let Some(value) = authorization {
-                req.headers.push(("authorization".into(), value.into()));
-            }
+            let headers: Vec<(&str, &[u8])> = authorization
+                .iter()
+                .map(|value| ("authorization", value.as_bytes()))
+                .collect();
+            let req = Request::new(&parts("GET", path, &headers), Connection::default());
             let mut ctx = crate::waf::scheme::new_context(&scheme);
-            populate::request_fields(&mut ctx, &scheme, &req);
-            let outcomes = jwt.evaluate(&ctx);
-            populate::jwt_fields(&mut ctx, &scheme, &outcomes);
+            let mut fields = FieldWriter {
+                ctx: &mut ctx,
+                scheme: &scheme,
+                used: &UsedFields::all(),
+            };
+            populate::request_fields(&mut fields, &req);
+            let outcomes = jwt.evaluate(fields.ctx);
+            populate::jwt_fields(&mut fields, &outcomes);
             match engine.evaluate(&Phase::RequestHeaders, &mut ctx, &mut 0, &mut Vec::new()) {
                 RuleAction::Block { rule_id, .. } => Some(rule_id),
                 _ => None,
@@ -431,7 +588,7 @@ rulesets:
              is_jwt_valid(\"apii\")'\n",
         );
         let scheme = crate::waf::scheme::build(&cfg.token_ids());
-        let err = match compile(&cfg, &scheme, None) {
+        let err = match compile_all(&cfg, &scheme) {
             Ok(_) => panic!("expected parse error"),
             Err(e) => e.to_string(),
         };
@@ -457,7 +614,7 @@ rulesets:
             Err(e) => e,
         };
         assert!(
-            err.to_string().contains("Failed to parse rule '1'"),
+            err.to_string().contains("Failed to parse rule 'run'"),
             "{err}"
         );
     }

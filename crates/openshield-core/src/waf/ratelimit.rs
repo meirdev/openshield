@@ -26,10 +26,12 @@ impl From<&RateLimitConfig> for Limits {
     }
 }
 
-/// Composite key for rate limiting, built from characteristics.
+/// Composite key for rate limiting: the value of each characteristic, or
+/// `None` where the request has none, so that a missing value cannot make
+/// two different requests look alike.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RateLimitKey {
-    parts: Vec<String>,
+    parts: Vec<Option<String>>,
 }
 
 impl RateLimitKey {
@@ -37,14 +39,22 @@ impl RateLimitKey {
         Self::default()
     }
 
-    pub fn push(&mut self, value: String) {
+    pub fn push(&mut self, value: Option<String>) {
         self.parts.push(value);
+    }
+
+    pub fn parts(&self) -> &[Option<String>] {
+        &self.parts
     }
 }
 
 impl std::fmt::Display for RateLimitKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.parts.join(":"))
+        for (i, part) in self.parts.iter().enumerate() {
+            let separator = if i == 0 { "" } else { ":" };
+            write!(f, "{separator}{}", part.as_deref().unwrap_or("-"))?;
+        }
+        Ok(())
     }
 }
 
@@ -205,7 +215,7 @@ mod tests {
 
     fn key(s: &str) -> RateLimitKey {
         let mut key = RateLimitKey::new();
-        key.push(s.to_string());
+        key.push(Some(s.to_string()));
         key
     }
 
@@ -319,8 +329,9 @@ mod tests {
     #[test]
     fn key_display_joins_parts() {
         let mut k = RateLimitKey::new();
-        k.push("10.0.0.1".into());
-        k.push("/api".into());
-        assert_eq!(k.to_string(), "10.0.0.1:/api");
+        k.push(Some("10.0.0.1".into()));
+        k.push(None);
+        k.push(Some("/api".into()));
+        assert_eq!(k.to_string(), "10.0.0.1:-:/api");
     }
 }

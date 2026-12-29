@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use log::{debug, info, warn};
-use wirefilter_engine::{ExecutionContext, Filter, LhsValue};
+use log::{debug, info};
+use serde_json::Value;
+use wirefilter_engine::{ExecutionContext, Filter, FilterValue, LhsValue};
 
+use super::functions::JsonCache;
 use super::payload;
 use super::ratelimit::{RateLimitKey, RateLimitManager};
 use super::scheme::SCORE_FIELD;
@@ -20,7 +23,6 @@ pub enum Action {
     Score {
         increment: i64,
     },
-    Challenge,
 }
 
 impl Action {
@@ -31,7 +33,6 @@ impl Action {
             Self::Allow => "allow",
             Self::Log => "log",
             Self::Score { .. } => "score",
-            Self::Challenge => "challenge",
         }
     }
 }
@@ -50,7 +51,11 @@ pub struct CompiledRule {
     pub phase: Phase,
     pub action: Action,
     pub filter: Filter,
-    pub ratelimit_characteristics: Option<Vec<String>>,
+    /// The expression of the `execute` rule that included this one, shared
+    /// by all the rules it included.
+    pub guard: Option<Arc<Filter>>,
+    /// The values that select a rate-limited rule's counter.
+    pub ratelimit_characteristics: Option<Vec<FilterValue>>,
     pub log_fields: Vec<String>,
     pub logging: bool,
 }
@@ -63,9 +68,6 @@ pub enum RuleAction {
         content: Option<String>,
     },
     Allow {
-        rule_id: String,
-    },
-    Challenge {
         rule_id: String,
     },
     NoMatch,
@@ -118,22 +120,31 @@ impl Engine {
             return RuleAction::NoMatch;
         };
 
-        for rule in phase_rules {
-            let matched = match rule.filter.execute(ctx) {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("Rule '{}' execution error: {}", rule.id, e);
-                    false
-                }
-            };
+        let _json_cache = JsonCache::enable();
+        // The `execute` rule being run and whether its expression matched.
+        // It is decided once, on reaching the first of its rules, so scores
+        // added by the ruleset do not change whether the rest of it runs.
+        let mut executing: Option<(&Arc<Filter>, bool)> = None;
 
-            if !matched {
+        for rule in phase_rules {
+            if let Some(guard) = &rule.guard {
+                let runs = match executing {
+                    Some((current, runs)) if Arc::ptr_eq(current, guard) => runs,
+                    _ => matches(guard, ctx),
+                };
+                executing = Some((guard, runs));
+                if !runs {
+                    continue;
+                }
+            }
+
+            if !matches(&rule.filter, ctx) {
                 continue;
             }
 
             // Rate limit check
-            if rule.ratelimit_characteristics.is_some() {
-                let key = build_ratelimit_key(rule, ctx);
+            if let Some(characteristics) = &rule.ratelimit_characteristics {
+                let key = build_ratelimit_key(characteristics, ctx);
                 let exceeded = self.ratelimit_mgr.check(&rule.id, &key);
                 if !exceeded {
                     debug!("Rule '{}' matched but rate limit not exceeded", rule.id);
@@ -189,12 +200,6 @@ impl Engine {
                     // Later rules, in this phase too, see the new value.
                     let _ = ctx.set_field_value_from_name(SCORE_FIELD, LhsValue::Int(*score));
                 }
-                Action::Challenge => {
-                    info!("CHALLENGE by rule '{}'", rule.id);
-                    return RuleAction::Challenge {
-                        rule_id: rule.id.clone(),
-                    };
-                }
             }
         }
 
@@ -210,36 +215,28 @@ impl Engine {
     }
 }
 
-fn build_ratelimit_key(rule: &CompiledRule, ctx: &ExecutionContext<'_>) -> RateLimitKey {
+fn matches(filter: &Filter, ctx: &ExecutionContext<'_>) -> bool {
+    // Fails only for a filter compiled against another scheme, and the
+    // compiler and the contexts share the firewall's.
+    filter
+        .execute(ctx)
+        .expect("rules and contexts share one scheme")
+}
+
+fn build_ratelimit_key(
+    characteristics: &[FilterValue],
+    ctx: &ExecutionContext<'_>,
+) -> RateLimitKey {
     let mut key = RateLimitKey::new();
-
-    let characteristics = rule
-        .ratelimit_characteristics
-        .as_deref()
-        .unwrap_or_default();
-
-    if characteristics.is_empty() {
-        if let Ok(field) = ctx.scheme().get_field("ip.src") {
-            if let Some(LhsValue::Ip(ip)) = ctx.get_field_value(field) {
-                key.push(ip.to_string());
-            }
-        }
-    } else {
-        for char_name in characteristics {
-            if let Ok(field) = ctx.scheme().get_field(char_name) {
-                if let Some(val) = ctx.get_field_value(field) {
-                    match val {
-                        LhsValue::Ip(ip) => key.push(ip.to_string()),
-                        LhsValue::Bytes(b) => key.push(String::from_utf8_lossy(b).into_owned()),
-                        LhsValue::Int(i) => key.push(i.to_string()),
-                        LhsValue::Bool(b) => key.push(b.to_string()),
-                        _ => key.push(format!("{:?}", val)),
-                    }
-                }
-            }
-        }
+    for characteristic in characteristics {
+        let value = characteristic
+            .execute(ctx)
+            .expect("rules and contexts share one scheme");
+        key.push(value.ok().map(|value| match payload::to_json(&value) {
+            Value::String(text) => text,
+            other => other.to_string(),
+        }));
     }
-
     key
 }
 
@@ -247,7 +244,7 @@ fn build_ratelimit_key(rule: &CompiledRule, ctx: &ExecutionContext<'_>) -> RateL
 mod tests {
 
     use serde_json::{Map, Value};
-    use wirefilter_engine::{LhsValue, Scheme};
+    use wirefilter_engine::{FilterValue, LhsValue, Scheme};
 
     use super::{Action, CompiledRule, Engine, Phase, RuleAction};
     use crate::config::RateLimitConfig;
@@ -267,7 +264,7 @@ mod tests {
         action: Action,
         expr: &str,
         logging: bool,
-        ratelimit_characteristics: Option<Vec<String>>,
+        ratelimit_characteristics: Option<Vec<FilterValue>>,
     ) -> CompiledRule {
         let ast = scheme.parse(expr).expect("expression should parse");
         let log_fields = crate::waf::payload::referenced_fields(&ast);
@@ -277,6 +274,7 @@ mod tests {
             phase,
             action,
             filter,
+            guard: None,
             ratelimit_characteristics,
             log_fields,
             logging,
@@ -623,7 +621,7 @@ mod tests {
             block_action(),
             MATCH,
             true,
-            Some(vec![]), // empty characteristics -> keys on ip.src (unset here)
+            Some(vec![scheme.parse_value("ip.src").unwrap().compile()]),
         );
         let mut mgr = RateLimitManager::new();
         mgr.add_rule(

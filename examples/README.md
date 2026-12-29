@@ -49,7 +49,3 @@ Check a changed configuration without starting the proxy:
 ```bash
 ../target/release/openshield --test -c config.yaml
 ```
-
-## Not included
-
-Turnstile challenges need site and secret keys from Cloudflare; see [Turnstile challenges](https://meirdev.github.io/openshield/protections/turnstile-challenges/) to add a `challenge` block and a rule with `action: challenge`.

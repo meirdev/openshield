@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -16,6 +16,7 @@ pub fn parse_yaml<T: DeserializeOwned>(yaml: &str) -> Result<T, serde_saphyr::Er
 /// server hosting it. Hosts embed this in their own config (for example with
 /// `#[serde(flatten)]`) or load it on its own.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WafConfig {
     #[serde(default)]
     pub detection_only: bool,
@@ -28,9 +29,6 @@ pub struct WafConfig {
     pub lists: Vec<ListConfig>,
 
     #[serde(default)]
-    pub challenge: Option<ChallengeConfig>,
-
-    #[serde(default)]
     pub token_configurations: Vec<TokenConfig>,
 
     #[serde(default)]
@@ -38,6 +36,7 @@ pub struct WafConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenConfig {
     pub id: String,
     #[serde(default)]
@@ -48,11 +47,13 @@ pub struct TokenConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenCredentials {
     pub keys: Vec<jsonwebtoken::jwk::Jwk>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RulesetConfig {
     pub name: String,
     #[serde(default)]
@@ -77,6 +78,7 @@ pub enum RulesetKind {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListConfig {
     pub name: String,
     #[serde(flatten)]
@@ -109,6 +111,7 @@ pub struct AsnListItem {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleConfig {
     pub id: String,
     #[serde(default)]
@@ -137,7 +140,7 @@ pub struct RuleConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RuleLoggingConfig {
     pub enabled: bool,
 }
@@ -165,11 +168,11 @@ pub enum Action {
     Log,
     Allow,
     Score,
-    Challenge,
     Execute,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ActionParameters {
     #[serde(default)]
     pub response: Option<BlockResponse>,
@@ -187,6 +190,7 @@ pub struct ActionParameters {
 /// Overrides for an executed ruleset. Precedence (highest first):
 /// `rules` > `categories` > top-level `action` / `enabled`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Overrides {
     /// Action to override all rules with.
     #[serde(default)]
@@ -201,6 +205,7 @@ pub struct Overrides {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CategoryOverride {
     pub category: String,
     #[serde(default)]
@@ -210,6 +215,7 @@ pub struct CategoryOverride {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleOverride {
     pub id: String,
     #[serde(default)]
@@ -253,6 +259,7 @@ impl Overrides {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockResponse {
     #[serde(default = "default_status_code")]
     pub status_code: u16,
@@ -263,25 +270,9 @@ pub struct BlockResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ChallengeConfig {
-    pub turnstile_site_key: String,
-    pub turnstile_secret_key: String,
-    pub cookie_secret: String,
-    #[serde(default = "default_challenge_cookie_ttl")]
-    pub cookie_ttl: u64,
-    #[serde(default = "default_challenge_cookie_name")]
-    pub cookie_name: String,
-    #[serde(default = "default_challenge_path")]
-    pub challenge_path: String,
-    /// Path to custom HTML challenge page. The page must contain
-    /// `{{turnstile_site_key}}` placeholder which will be replaced with the
-    /// actual site key.
-    #[serde(default)]
-    pub custom_page: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RateLimitConfig {
+    /// Expressions whose values select the counter; `ip.src` when empty.
     #[serde(default)]
     pub characteristics: Vec<String>,
     #[serde(default)]
@@ -295,15 +286,6 @@ pub struct RateLimitConfig {
 // Defaults
 fn default_true() -> bool {
     true
-}
-fn default_challenge_cookie_ttl() -> u64 {
-    3600
-}
-fn default_challenge_cookie_name() -> String {
-    "oss_challenge".into()
-}
-fn default_challenge_path() -> String {
-    "/__openshield/challenge".into()
 }
 fn default_phase() -> Phase {
     Phase::RequestHeaders
@@ -400,11 +382,6 @@ impl WafConfig {
             return Err(format!("rule '{}' has empty expression", rule.id).into());
         }
         match action {
-            Action::Challenge if self.challenge.is_none() => Err(format!(
-                "rule '{}' has action 'challenge' but no challenge config",
-                rule.id
-            )
-            .into()),
             Action::Score => {
                 let has_increment = rule
                     .action_parameters
@@ -539,6 +516,35 @@ rulesets:
             "- id: run\n  action: execute\n  expression: \"true\"\n  action_parameters:\n    \
              id: crs\n{params}"
         ))
+    }
+
+    #[test]
+    fn misspelled_keys_are_rejected() {
+        for (yaml, key) in [
+            ("detecion_only: true\n".to_string(), "detecion_only"),
+            (
+                "lists:\n  - {name: a, kind: ip, items: [], itmes: []}\n".into(),
+                "itmes",
+            ),
+            (BASE.replace("version:", "vresion:"), "vresion"),
+            (BASE.replace("enabled:", "enabeld:"), "enabeld"),
+            (
+                with_root(
+                    "- {id: r, action: block, expression: \"true\", action_parameters: {respnse: {}}}",
+                ),
+                "respnse",
+            ),
+            (
+                with_root(
+                    "- {id: r, action: block, expression: \"true\", ratelimit: {characteristic: []}}",
+                ),
+                "characteristic",
+            ),
+            (with_execute("overrides: {rule: []}"), "rule"),
+        ] {
+            let err = parse(&yaml).unwrap_err().to_string();
+            assert!(err.contains(&format!("unknown field `{key}`")), "{err}");
+        }
     }
 
     #[test]
@@ -711,14 +717,14 @@ rulesets:
         let err = parse(&with_root(
             r#"
 - id: c
-  action: challenge
+  action: score
   expression: 'http.host == "x"'
 "#,
         ))
         .unwrap_err();
         assert!(
             err.to_string()
-                .contains("ruleset 'main': rule 'c' has action 'challenge'"),
+                .contains("ruleset 'main': rule 'c' has action 'score'"),
             "{err}"
         );
     }
@@ -829,7 +835,7 @@ enabled: false
 categories:
   - category: paranoia-level-1
     enabled: true
-    action: challenge
+    action: score
   - category: attack-xss
     action: allow
 rules:

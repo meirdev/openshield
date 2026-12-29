@@ -14,7 +14,7 @@ OpenShield is a reverse proxy and Web Application Firewall (WAF) built on [Cloud
 - Rules for request and response headers and bodies
 - Transforms that undo attacker encodings (URL, HTML entities, base64, hex) ahead of string, list and regex matching
 - GeoIP lookups, IP and ASN lists, and a per-request anomaly score
-- Per-key rate limits and Turnstile challenges
+- Per-key rate limits
 - JWT validation with claims available to rules
 - JSON or text logs and Prometheus metrics
 

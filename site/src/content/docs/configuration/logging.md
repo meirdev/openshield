@@ -27,19 +27,19 @@ detection_only: false
 | `audit_log.path`     | `/dev/stderr` | Same choices. Several processes may share one file: each record is written under a file lock                        |
 | `audit_log.format`   | `json`        | Audit log format                                                                                                    |
 | `log_payloads`       | `false`       | Add `payloads` to each matched rule in the audit record: the field values its expression referenced                 |
-| `detection_only`     | `false`       | Record rule decisions without enforcing their block or challenge outcomes                                           |
+| `detection_only`     | `false`       | Record rule decisions without enforcing their blocks                                                                 |
 
 What the records contain, and the text formats, are described under [Logs](../../operations/logs/).
 
-When embedding the [library](../../hosts/library/), the WAF writes no audit log until you add a sink with `Waf::add_audit_sink`, such as `FileSink::from_config` or your own `AuditSink`. Without a sink, audit records are not built at all.
+When embedding the [library](../../hosts/library/), the WAF writes no audit log until you add a sink with `WafBuilder::audit_sink`, such as `FileSink::from_config` or your own `AuditSink`. Without a sink, audit records are not built at all.
 
 ## Per rule
 
-Setting a rule's `logging: {enabled: false}` omits its ID from the audit record and the access log's matched-rule list without changing its action. If no logging-enabled rule matches, the request produces no audit record, although its access log can still report `waf_action: block` or `challenge`. This setting does not control process logging.
+Setting a rule's `logging: {enabled: false}` omits its ID from the audit record and the access log's matched-rule list without changing its action. If no logging-enabled rule matches, the request produces no audit record, although its access log can still report `waf_action: block`. This setting does not control process logging.
 
 ## Detection-only mode
 
-With `detection_only: true`, OpenShield records rule decisions without enforcing their blocking or challenge actions. A request can therefore have a logged `block` decision while receiving `200` from the upstream; its audit record marks this with `"detection_only": true`.
+With `detection_only: true`, OpenShield records rule decisions without enforcing their blocking actions. A request can therefore have a logged `block` decision while receiving `200` from the upstream; its audit record marks this with `"detection_only": true`.
 
 Evaluation otherwise follows its normal order: terminal matches stop the phase, and scores and rate-limit counters still change. If you want evaluation to continue after a match, use `action: log`. Host limits apply separately, as described in [Body inspection](../body-inspection/).
 

@@ -1,67 +1,50 @@
-use wirefilter_engine::{ExecutionContext, LhsValue, Scheme};
+use http::header;
 
-use super::{get_header, set_field, split_pairs};
-use crate::waf::data::ResponseData;
+use super::{first, header_pairs};
+use crate::waf::fields::FieldWriter;
 
-fn extract_media_type(content_type: &str) -> &str {
-    content_type.split(';').next().unwrap_or("").trim()
-}
-
-pub fn response_fields(ctx: &mut ExecutionContext<'static>, scheme: &Scheme, resp: &ResponseData) {
-    set_field!(ctx, scheme, "http.response.code", Int, resp.status);
-
-    if let Some(ct) = get_header(&resp.headers, "content-type") {
-        set_field!(
-            ctx,
-            scheme,
+pub fn response_fields(fields: &mut FieldWriter<'_>, resp: &http::response::Parts) {
+    fields.int("http.response.code", resp.status.as_u16().into());
+    if let Some(content_type) = first(&resp.headers, &header::CONTENT_TYPE) {
+        let media_type = content_type.split(|b| *b == b';').next();
+        fields.bytes(
             "http.response.content_type.media_type",
-            Str,
-            extract_media_type(ct)
+            media_type.unwrap_or_default().trim_ascii(),
         );
     }
-
-    let (names, values) = split_pairs(&resp.headers);
-    set_field!(
-        ctx,
-        scheme,
-        "http.response.headers",
-        MapArr,
-        resp.headers.clone()
+    fields.pairs(
+        [
+            "http.response.headers",
+            "http.response.headers.names",
+            "http.response.headers.values",
+        ],
+        &header_pairs(&resp.headers),
     );
-    set_field!(ctx, scheme, "http.response.headers.names", Arr, names);
-    set_field!(ctx, scheme, "http.response.headers.values", Arr, values);
 }
 
 #[cfg(test)]
 mod tests {
     use super::response_fields;
-    use crate::waf::data::ResponseData;
-    use crate::waf::populate::test_support::{check, context, scheme};
+    use crate::waf::populate::test_support::{check, populated};
 
     #[test]
     fn status_and_media_type_and_headers() {
-        let resp = ResponseData {
-            status: 200,
-            headers: vec![
-                ("Content-Type".into(), "text/html; charset=utf-8".into()),
-                ("X-Frame-Options".into(), "DENY".into()),
-            ],
-        };
-        let scheme = scheme();
-        let mut ctx = context(&scheme);
-        response_fields(&mut ctx, &scheme, &resp);
+        let resp = http::Response::builder()
+            .header("Content-Type", "text/html; charset=utf-8")
+            .header("X-Frame-Options", "DENY")
+            .body(())
+            .unwrap();
+        let ctx = populated(|fields| response_fields(fields, &resp.into_parts().0));
 
-        assert!(check(&scheme, &ctx, "http.response.code == 200"));
+        assert!(check(&ctx, "http.response.code == 200"));
         // Media type is extracted without the charset parameter.
         assert!(check(
-            &scheme,
             &ctx,
             r#"http.response.content_type.media_type == "text/html""#
         ));
         assert!(check(
-            &scheme,
             &ctx,
-            r#"any(http.response.headers.names[*] == "X-Frame-Options")"#
+            r#"any(http.response.headers.names[*] == "x-frame-options")"#
         ));
     }
 }

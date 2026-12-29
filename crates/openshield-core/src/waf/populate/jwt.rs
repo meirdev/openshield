@@ -1,7 +1,7 @@
 use serde_json::Value;
-use wirefilter_engine::{Bytes as WfBytes, ExecutionContext, Scheme, TypedArray, TypedMap};
+use wirefilter_engine::{Bytes as WfBytes, TypedArray, TypedMap};
 
-use super::{owned_array, set_field};
+use crate::waf::fields::{FieldWriter, array};
 use crate::waf::functions::{PRESENT_FIELD, VALID_FIELD};
 use crate::waf::jwt::TokenOutcome;
 use crate::waf::scheme::{JWT_STRING_CLAIMS, JWT_TIME_CLAIMS};
@@ -49,26 +49,13 @@ fn key(id: &str) -> WfBytes<'static> {
     WfBytes::from(id.as_bytes().to_vec())
 }
 
-pub fn jwt_fields(
-    ctx: &mut ExecutionContext<'static>,
-    scheme: &Scheme,
-    outcomes: &[TokenOutcome<'_>],
-) {
+pub fn jwt_fields(fields: &mut FieldWriter<'_>, outcomes: &[TokenOutcome<'_>]) {
     let ids_where = |keep: fn(&TokenOutcome<'_>) -> bool| {
-        outcomes
-            .iter()
-            .filter(|o| keep(o))
-            .map(|o| o.id.to_string())
-            .collect::<Vec<_>>()
+        array(outcomes.iter().filter(|o| keep(o)).map(|o| o.id))
     };
-    set_field!(ctx, scheme, PRESENT_FIELD, Arr, ids_where(|o| o.present));
-    set_field!(
-        ctx,
-        scheme,
-        VALID_FIELD,
-        Arr,
-        ids_where(|o| o.claims.is_some())
-    );
+    // Read by the compiled `is_jwt_*` functions rather than by name.
+    fields.always(PRESENT_FIELD, ids_where(|o| o.present));
+    fields.always(VALID_FIELD, ids_where(|o| o.claims.is_some()));
 
     for claim in JWT_STRING_CLAIMS {
         let entries = collect(outcomes, claim, strings);
@@ -76,19 +63,17 @@ pub fn jwt_fields(
             continue;
         }
         let name = format!("http.request.jwt.claims.{claim}");
-        set_field!(ctx, scheme, &format!("{name}.names"), Arr, ids(&entries));
-        set_field!(
-            ctx,
-            scheme,
-            &format!("{name}.values"),
-            Arr,
-            entries.iter().flat_map(|(_, values)| values.clone())
-        );
-        let mut map = TypedMap::new();
-        for (id, values) in entries {
-            map.insert(key(id), owned_array(values));
-        }
-        set_field!(ctx, scheme, &name, map);
+        fields.set(&format!("{name}.names"), || array(ids(&entries)));
+        fields.set(&format!("{name}.values"), || {
+            array(entries.iter().flat_map(|(_, values)| values.clone()))
+        });
+        fields.set(&name, || {
+            let mut map = TypedMap::new();
+            for (id, values) in entries {
+                map.insert(key(id), array(values));
+            }
+            map
+        });
     }
 
     for claim in JWT_TIME_CLAIMS {
@@ -97,22 +82,21 @@ pub fn jwt_fields(
             continue;
         }
         let name = format!("http.request.jwt.claims.{claim}.sec");
-        set_field!(ctx, scheme, &format!("{name}.names"), Arr, ids(&entries));
-        set_field!(
-            ctx,
-            scheme,
-            &format!("{name}.values"),
-            TypedArray::from_iter(
+        fields.set(&format!("{name}.names"), || array(ids(&entries)));
+        fields.set(&format!("{name}.values"), || {
+            TypedArray::<i64>::from_iter(
                 entries
                     .iter()
-                    .flat_map(|(_, values)| values.iter().copied())
+                    .flat_map(|(_, values)| values.iter().copied()),
             )
-        );
-        let mut map = TypedMap::new();
-        for (id, values) in entries {
-            map.insert(key(id), TypedArray::<i64>::from_iter(values));
-        }
-        set_field!(ctx, scheme, &name, map);
+        });
+        fields.set(&name, || {
+            let mut map = TypedMap::new();
+            for (id, values) in entries {
+                map.insert(key(id), TypedArray::<i64>::from_iter(values));
+            }
+            map
+        });
     }
 }
 
@@ -122,6 +106,7 @@ mod tests {
     use wirefilter_engine::{ExecutionContext, Scheme};
 
     use super::jwt_fields;
+    use crate::waf::fields::{FieldWriter, UsedFields};
     use crate::waf::functions::RuleCompiler;
     use crate::waf::jwt::TokenOutcome;
 
@@ -140,7 +125,12 @@ mod tests {
         let ids: Vec<String> = outcomes.iter().map(|o| o.id.to_string()).collect();
         let scheme = crate::waf::scheme::build(&ids);
         let mut ctx = crate::waf::scheme::new_context(&scheme);
-        jwt_fields(&mut ctx, &scheme, outcomes);
+        let mut fields = FieldWriter {
+            ctx: &mut ctx,
+            scheme: &scheme,
+            used: &UsedFields::all(),
+        };
+        jwt_fields(&mut fields, outcomes);
         (scheme, ctx)
     }
 

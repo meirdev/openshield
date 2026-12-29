@@ -7,13 +7,13 @@ use log::info;
 use serde::Deserialize;
 use wirefilter_engine::Scheme;
 
-use crate::challenge::ChallengeManager;
 use crate::compiler;
 use crate::config::WafConfig;
 use crate::geoip::GeoIp;
 use crate::logging::{AuditLog, AuditSink};
 use crate::transaction::Transaction;
 use crate::waf::engine::{Engine, Phase};
+use crate::waf::fields::UsedFields;
 use crate::waf::jwt::JwtValidator;
 use crate::waf::lists::Lists;
 use crate::waf::ratelimit::{MemoryStore, RateLimitManager, RateLimitStore};
@@ -44,66 +44,63 @@ impl Default for BodySettings {
     }
 }
 
-/// The firewall: compiled rules, validators, lists and lookups.
-///
-/// Build one with [`Waf::from_config`], wrap it in an [`Arc`], and start a
-/// [`Transaction`] per request.
-pub struct Waf {
-    pub(crate) scheme: Scheme,
-    pub(crate) engine: Engine,
-    pub(crate) jwt: JwtValidator,
-    pub(crate) lists: Lists,
-    pub(crate) geoip: Option<GeoIp>,
-    pub(crate) challenge: Option<ChallengeManager>,
-    pub(crate) audit_log: AuditLog,
-    /// Evaluate rules and log, but never block or challenge.
-    pub(crate) detection_only: bool,
-    pub(crate) body: BodySettings,
-    pub(crate) has_request_body_rules: bool,
-    pub(crate) has_response_body_rules: bool,
+/// Builds a [`Waf`]; see [`Waf::builder`].
+pub struct WafBuilder<'c> {
+    config: &'c WafConfig,
+    body: BodySettings,
+    geoip: Option<GeoIp>,
+    audit_log: AuditLog,
+    store: Arc<dyn RateLimitStore>,
 }
 
-impl Waf {
-    /// Send audit entries to `sink` as well. With none, no audit entries
-    /// are built.
-    pub fn add_audit_sink(&mut self, sink: Box<dyn AuditSink>) {
-        self.audit_log.add_sink(sink);
-    }
-
-    /// Look up the client's location and network for requests whose
-    /// [`RequestData`](crate::waf::data::RequestData) arrives without `geo`.
-    /// A host that already knows them, for example from a CDN header, fills
-    /// `geo` itself instead.
-    pub fn set_geoip(&mut self, geoip: GeoIp) {
-        self.geoip = Some(geoip);
-    }
-
+impl WafBuilder<'_> {
     /// Replace the default body settings (1 MiB each way, response bodies
     /// not inspected).
-    pub fn set_body_settings(&mut self, body: BodySettings) {
+    pub fn body_settings(mut self, body: BodySettings) -> Self {
         self.body = body;
+        self
     }
 
-    /// Build with the in-process rate-limit store.
-    pub fn from_config(config: &WafConfig) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::from_config_with_store(config, Arc::new(MemoryStore::new()))
+    /// Look up the location and network of clients whose
+    /// [`Connection`](crate::Connection) arrives without `geo`.
+    pub fn geoip(mut self, geoip: GeoIp) -> Self {
+        self.geoip = Some(geoip);
+        self
     }
 
-    /// Build with a rate-limit store of the host's choosing, such as one in
-    /// memory shared between worker processes.
-    pub fn from_config_with_store(
-        config: &WafConfig,
-        store: Arc<dyn RateLimitStore>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    /// Send audit entries to `sink` as well. With no sinks, no entries are
+    /// built.
+    pub fn audit_sink(mut self, sink: impl AuditSink + 'static) -> Self {
+        self.audit_log.add_sink(Box::new(sink));
+        self
+    }
+
+    /// Count rate limits in `store` instead of this process's memory, such
+    /// as one shared between worker processes.
+    pub fn rate_limit_store(mut self, store: Arc<dyn RateLimitStore>) -> Self {
+        self.store = store;
+        self
+    }
+
+    /// Compile the configuration.
+    pub fn build(self) -> Result<Arc<Waf>, Box<dyn std::error::Error>> {
+        let config = self.config;
         let scheme = scheme::build(&config.token_ids());
         info!("WAF scheme: {} fields", scheme.field_count());
 
-        let engine = compiler::compile(config, &scheme, Some(RateLimitManager::with_store(store)))
-            .map_err(|e| format!("failed to compile rules: {e}"))?;
+        let mut used_fields = UsedFields::default();
+        let engine = compiler::compile(
+            config,
+            &scheme,
+            RateLimitManager::with_store(self.store),
+            &mut used_fields,
+        )
+        .map_err(|e| format!("failed to compile rules: {e}"))?;
         info!("Rules compiled: {}", engine.rule_count());
 
         let jwt = JwtValidator::new(&config.token_configurations, &scheme)
             .map_err(|e| format!("failed to load token configurations: {e}"))?;
+        used_fields.extend(jwt.fields());
         if !jwt.is_empty() {
             info!(
                 "Token configurations: {}",
@@ -114,31 +111,57 @@ impl Waf {
         let lists =
             Lists::from_config(&config.lists).map_err(|e| format!("failed to load lists: {e}"))?;
 
-        let challenge = config.challenge.as_ref().map(|cfg| {
-            info!("Challenge page enabled (Turnstile)");
-            ChallengeManager::new(cfg)
-        });
-
         if config.detection_only {
             info!("Detection-only mode: rules evaluate but no requests will be blocked");
         }
 
-        let has_request_body_rules = engine.has_phase(&Phase::RequestBody);
-        let has_response_body_rules = engine.has_phase(&Phase::ResponseBody);
-
-        Ok(Self {
+        Ok(Arc::new(Waf {
+            has_request_body_rules: engine.has_phase(&Phase::RequestBody),
+            has_response_body_rules: engine.has_phase(&Phase::ResponseBody),
             scheme,
+            used_fields,
             engine,
             jwt,
             lists,
-            geoip: None,
-            challenge,
-            audit_log: AuditLog::default(),
+            geoip: self.geoip,
+            audit_log: self.audit_log,
             detection_only: config.detection_only,
+            body: self.body,
+        }))
+    }
+}
+
+/// The firewall: compiled rules, validators, lists and lookups.
+///
+/// Build one with [`Waf::builder`] and start a [`Transaction`] per request.
+pub struct Waf {
+    pub(crate) scheme: Scheme,
+    /// The fields rules, token sources and rate limits read.
+    pub(crate) used_fields: UsedFields,
+    pub(crate) engine: Engine,
+    pub(crate) jwt: JwtValidator,
+    pub(crate) lists: Lists,
+    pub(crate) geoip: Option<GeoIp>,
+    pub(crate) audit_log: AuditLog,
+    /// Evaluate rules and log, but never block.
+    pub(crate) detection_only: bool,
+    pub(crate) body: BodySettings,
+    pub(crate) has_request_body_rules: bool,
+    pub(crate) has_response_body_rules: bool,
+}
+
+impl Waf {
+    /// Start from a validated configuration. By default bodies are inspected
+    /// as in [`BodySettings::default`], rate limits are counted in this
+    /// process, and there is no GeoIP lookup and no audit log.
+    pub fn builder(config: &WafConfig) -> WafBuilder<'_> {
+        WafBuilder {
+            config,
             body: BodySettings::default(),
-            has_request_body_rules,
-            has_response_body_rules,
-        })
+            geoip: None,
+            audit_log: AuditLog::default(),
+            store: Arc::new(MemoryStore::new()),
+        }
     }
 
     /// Start processing a new request.
@@ -146,20 +169,13 @@ impl Waf {
         Transaction::new(Arc::clone(self))
     }
 
-    pub fn scheme(&self) -> &Scheme {
-        &self.scheme
-    }
-
-    pub fn body_settings(&self) -> &BodySettings {
-        &self.body
-    }
-
-    pub fn challenge(&self) -> Option<&ChallengeManager> {
-        self.challenge.as_ref()
-    }
-
     pub fn rule_count(&self) -> usize {
         self.engine.rule_count()
+    }
+
+    /// True when some rule reads the client's location or network.
+    pub fn uses_geo(&self) -> bool {
+        self.used_fields.any_under("ip.src.")
     }
 
     /// True when some rule runs in the `request_body` phase, so a host that
@@ -169,7 +185,7 @@ impl Waf {
     }
 
     /// True when a response body may be withheld or replaced, so the host
-    /// must not promise the upstream `Content-Length` to the client.
+    /// must not promise the upstream's `Content-Length` to the client.
     pub fn rewrites_response_body(&self) -> bool {
         self.body.inspect_response_body && self.has_response_body_rules
     }

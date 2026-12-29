@@ -10,6 +10,7 @@ mod string;
 use std::sync::Arc;
 
 use helpers::BytesTransformFunction;
+pub use json::JsonCache;
 pub use jwt::{PRESENT_FIELD, RuleCompiler, VALID_FIELD};
 use wirefilter_engine::ConcatFunction;
 

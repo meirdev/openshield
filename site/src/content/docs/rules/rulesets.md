@@ -80,7 +80,7 @@ rulesets:
           id: detections
 ```
 
-The `execute` expression becomes a guard on every included rule, so a rule from `detections` matches only when both expressions are true. Each guard is evaluated in its child's phase rather than remembered across phases, which means its fields must be available wherever the child runs. Use `expression: "true"` when no guard is needed.
+The `execute` expression guards every included rule. As in Cloudflare, it is decided once, when evaluation reaches the ruleset: scores added by its rules do not change whether the rest of it runs. When the ruleset has rules in several phases, that happens once in each of them, which means the fields it reads must be available in all of those phases. Use `expression: "true"` when no guard is needed.
 
 Only root rulesets contain `execute` rules, and they execute custom and managed rulesets only. A ruleset nothing executes never runs; OpenShield warns about it at startup.
 
@@ -104,4 +104,4 @@ action_parameters:
 
 Rule overrides beat category overrides, which beat the top-level `action` and `enabled`; each level changes only what it sets. When several categories match a rule, the later entry wins.
 
-Overrides are validated: a rule ID or category must exist in the ruleset, overriding to `score` requires the rule to have an `increment`, overriding to `challenge` requires a `challenge` block, and `execute` is not allowed as an override action.
+Overrides are validated: a rule ID or category must exist in the ruleset, overriding to `score` requires the rule to have an `increment`, and `execute` is not allowed as an override action.

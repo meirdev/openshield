@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use wirefilter_engine::{ExecutionContext, FilterValue, GetType, LhsValue, Scheme, Type};
 
 use super::functions::RuleCompiler;
+use super::payload;
 use crate::config;
 
 pub type Claims = Map<String, Value>;
@@ -26,6 +27,8 @@ struct Key {
 struct TokenConfig {
     id: String,
     sources: Vec<FilterValue>,
+    /// The fields `sources` read.
+    fields: Vec<String>,
     keys: Vec<Key>,
 }
 
@@ -61,6 +64,11 @@ impl JwtValidator {
         self.configs.is_empty()
     }
 
+    /// The fields the token sources read.
+    pub fn fields(&self) -> impl Iterator<Item = String> {
+        self.configs.iter().flat_map(|cfg| cfg.fields.clone())
+    }
+
     /// Look for a token for each configuration in the request fields already
     /// set on `ctx`, and verify it.
     pub fn evaluate<'s>(&'s self, ctx: &ExecutionContext<'_>) -> Vec<TokenOutcome<'s>> {
@@ -70,11 +78,13 @@ impl JwtValidator {
 
 impl TokenConfig {
     fn new(cfg: &config::TokenConfig, scheme: &Scheme) -> Result<Self, String> {
+        let mut fields = Vec::new();
         let sources = cfg
             .token_sources
             .iter()
             .map(|expr| {
-                compile_source(expr, scheme).map_err(|e| format!("token source '{expr}': {e}"))
+                compile_source(expr, scheme, &mut fields)
+                    .map_err(|e| format!("token source '{expr}': {e}"))
             })
             .collect::<Result<_, _>>()?;
         let keys = cfg
@@ -92,6 +102,7 @@ impl TokenConfig {
         Ok(Self {
             id: cfg.id.clone(),
             sources,
+            fields,
             keys,
         })
     }
@@ -210,11 +221,16 @@ fn decode_base64url(value: &str, name: &str) -> Result<Vec<u8>, String> {
         .map_err(|_| format!("'{name}' is not unpadded base64url"))
 }
 
-fn compile_source(expr: &str, scheme: &Scheme) -> Result<FilterValue, String> {
+fn compile_source(
+    expr: &str,
+    scheme: &Scheme,
+    fields: &mut Vec<String>,
+) -> Result<FilterValue, String> {
     let ast = scheme.parse_value(expr).map_err(|e| e.to_string())?;
     if ast.get_type() != Type::Bytes {
         return Err("must evaluate to a string".into());
     }
+    fields.extend(payload::value_fields(&ast));
     Ok(ast.compile_with_compiler(&mut RuleCompiler::new(scheme)))
 }
 
@@ -273,9 +289,10 @@ mod tests {
 
     use super::test_support::*;
     use super::*;
-    use crate::waf::data::RequestData;
+    use crate::request::test_support::parts;
+    use crate::request::{Connection, Request};
+    use crate::waf::fields::{FieldWriter, UsedFields};
     use crate::waf::populate::request_fields;
-    use crate::waf::populate::test_support::empty_request;
 
     fn b64(bytes: &[u8]) -> String {
         URL_SAFE_NO_PAD.encode(bytes)
@@ -313,13 +330,20 @@ mod tests {
     /// `headers`.
     fn outcome(yaml: &str, headers: &[(&str, &str)]) -> (bool, Option<Claims>) {
         let (scheme, validator) = build(yaml).expect("token configuration should build");
-        let mut req: RequestData = empty_request();
-        req.headers = headers
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let headers: Vec<(&str, &[u8])> = headers.iter().map(|(k, v)| (*k, v.as_bytes())).collect();
+        let req = Request::new(&parts("GET", "/", &headers), Connection::default());
         let mut ctx = crate::waf::scheme::new_context(&scheme);
-        request_fields(&mut ctx, &scheme, &req);
+        // Only the fields the token sources read are filled.
+        let mut used = UsedFields::default();
+        used.extend(validator.fields());
+        request_fields(
+            &mut FieldWriter {
+                ctx: &mut ctx,
+                scheme: &scheme,
+                used: &used,
+            },
+            &req,
+        );
         let mut outcomes = validator.evaluate(&ctx);
         assert_eq!(outcomes.len(), 1);
         let o = outcomes.remove(0);

@@ -1,19 +1,22 @@
 //! Per-request processing, driven phase by phase by the host server.
 //!
-//! The host extracts request and response data, calls the matching phase
-//! method, and acts on the returned verdict. All WAF state for the request
-//! (field values, scores, matched rules, buffered bodies) lives here.
+//! The host passes the request and the response as they arrive to the
+//! matching phase method and acts on the returned verdict. All WAF state for
+//! the request (field values, score, matched rules, held bodies) lives here.
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use bytes::{Bytes, BytesMut};
+use http::HeaderMap;
 use serde::Serialize;
 use wirefilter_engine::ExecutionContext;
 
 use crate::firewall::Waf;
 use crate::logging::{AuditLogEntry, AuditRequest, AuditResponse, AuditWaf, Headers, MatchedRule};
-use crate::waf::data::{GeoData, MultipartPartData, RequestData, ResponseData};
+use crate::request::{Connection, Request};
 use crate::waf::engine::{Phase, RuleAction};
+use crate::waf::fields::FieldWriter;
 use crate::waf::{populate, scheme};
 
 /// The response a rule asked the host to send in place of the proxied one.
@@ -26,30 +29,24 @@ pub struct Intervention {
 
 /// Outcome of a header phase.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub enum Verdict {
-    /// No terminal rule matched. Continue.
+    /// Continue. Later phases still run.
     Pass,
-    /// An allow rule matched. Continue; later phases still run.
-    Allow,
     /// Stop and send this response to the client.
     Block(Intervention),
-    /// Serve the challenge page (403, `text/html`, `Cache-Control: no-store`).
-    /// Only returned when a challenge is configured and the client has no
-    /// valid challenge cookie.
-    Challenge,
 }
 
-/// What the host should do with a body chunk it just handed over.
+/// What the host should do with the body chunk it just handed over.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub enum BodyVerdict {
-    /// Forward the chunk as received.
-    Passthrough,
-    /// Withhold the chunk. Send an empty, non-final chunk so the stream stays
-    /// open, and keep feeding data.
+    /// Send these bytes on: the chunk itself, or everything held up to and
+    /// including it.
+    Forward(Bytes),
+    /// Send nothing yet, but keep the stream open and keep feeding data. The
+    /// transaction has the bytes.
     Hold,
-    /// Forward these bytes in place of the chunk: held data released after a
-    /// verdict.
-    Forward(Vec<u8>),
     /// Stop the transfer. For a request, send this response instead of
     /// proxying. For a response, the status and headers are already on the
     /// wire, so only `content` applies: send it as the rest of the body and
@@ -57,18 +54,9 @@ pub enum BodyVerdict {
     Block(Intervention),
 }
 
-/// What was finally sent to the client, for the access and audit logs.
-pub struct ResponseOutcome<'a> {
-    /// Status sent to the client, or 0 if none was.
-    pub status: u16,
-    /// Headers of the response sent to the client, if one was.
-    pub headers: Option<&'a [(String, String)]>,
-    pub error: Option<String>,
-}
-
-/// What a finished transaction amounted to, for the host's access log or
-/// log variables. The audit entry, when rules matched, has already been
-/// written by the core.
+/// What a finished transaction amounted to, for the host's access log and
+/// metrics. The audit entry, when rules matched, has already been written by
+/// the core.
 #[derive(Debug, Clone, Serialize)]
 pub struct TransactionSummary {
     pub request_id: String,
@@ -79,106 +67,138 @@ pub struct TransactionSummary {
     pub host: String,
     pub path: String,
     pub query: String,
+    /// Status sent to the client, or 0 if no response was.
     pub status: u16,
     pub duration_ms: f64,
-    pub bytes_received: usize,
-    pub bytes_sent: usize,
+    /// Request body bytes received from the client.
+    pub bytes_received: u64,
+    /// Response body bytes sent to the client.
+    pub bytes_sent: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// `pass`, `block`, `allow` or `challenge`.
+    /// `pass`, `block` or `allow`.
     pub waf_action: String,
     /// IDs of the rules that matched with logging enabled.
     pub waf_matched_rules: Vec<String>,
 }
 
-/// Buffered body with size tracking and truncation at a limit.
-pub struct BodyBuffer {
-    pub buf: Vec<u8>,
-    pub total_size: usize,
-    pub truncated: bool,
-    max_size: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Request,
+    Response,
 }
 
-impl BodyBuffer {
-    pub fn new(max_size: usize) -> Self {
-        Self {
-            buf: Vec::new(),
-            total_size: 0,
-            truncated: false,
-            max_size,
-        }
-    }
-
-    pub fn feed(&mut self, data: &[u8]) {
-        self.total_size += data.len();
-        if !self.truncated {
-            let remaining = self.max_size.saturating_sub(self.buf.len());
-            if data.len() <= remaining {
-                self.buf.extend_from_slice(data);
-            } else {
-                self.buf.extend_from_slice(&data[..remaining]);
-                self.truncated = true;
-            }
-        }
-    }
+/// What happens to the data of one body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// Still collecting data to inspect.
+    Collecting,
+    /// Inspected; the rest streams through.
+    Released,
+    /// Blocked; the rest is discarded.
+    Blocked,
 }
 
-/// Streaming state for one direction of body inspection.
+/// One body passing through.
 struct BodyStream {
-    buffer: BodyBuffer,
-    /// Bytes withheld from the other side pending a verdict.
-    pending: Vec<u8>,
-    /// The buffer was released and the remainder streams uninspected.
-    passthrough: bool,
-    /// A block verdict was reached; the remainder is discarded.
-    blocked: bool,
+    /// The most bytes to inspect.
+    limit: usize,
+    /// The first chunk, while it is the only one: a body that arrives in one
+    /// piece is never copied.
+    first: Bytes,
+    /// All chunks, once there are several.
+    rest: BytesMut,
+    /// The bytes to inspect, once collecting is over.
+    collected: Bytes,
+    received: u64,
+    flow: Flow,
 }
 
 impl BodyStream {
-    fn new(max_size: usize) -> Self {
+    fn new(limit: usize) -> Self {
         Self {
-            buffer: BodyBuffer::new(max_size),
-            pending: Vec::new(),
-            passthrough: false,
-            blocked: false,
+            limit,
+            first: Bytes::new(),
+            rest: BytesMut::new(),
+            collected: Bytes::new(),
+            received: 0,
+            flow: Flow::Collecting,
         }
     }
 
-    fn release(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.pending)
+    fn held(&self) -> usize {
+        self.first.len() + self.rest.len()
+    }
+
+    fn hold(&mut self, chunk: Bytes) {
+        if self.held() == 0 {
+            self.first = chunk;
+        } else {
+            self.rest
+                .extend_from_slice(&std::mem::take(&mut self.first));
+            self.rest.extend_from_slice(&chunk);
+        }
+    }
+
+    /// Copy what still fits in the limit, for a body that is not held.
+    fn copy(&mut self, chunk: &[u8]) {
+        let room = self.limit.saturating_sub(self.rest.len());
+        self.rest.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+
+    /// Stop collecting. Returns everything held; the part to inspect stays
+    /// in `collected`, sharing the same memory.
+    fn release(&mut self) -> Bytes {
+        let all = if self.rest.is_empty() {
+            std::mem::take(&mut self.first)
+        } else {
+            self.rest.split().freeze()
+        };
+        self.collected = all.slice(..all.len().min(self.limit));
+        self.flow = Flow::Released;
+        all
+    }
+
+    /// Whether data arrived that is not in `collected`. Only meaningful
+    /// right after collecting is over.
+    fn truncated(&self) -> bool {
+        self.received > self.collected.len() as u64
     }
 }
 
+/// One request passing through the WAF.
 pub struct Transaction {
     waf: Arc<Waf>,
     id: String,
     start: Instant,
     ctx: ExecutionContext<'static>,
-    request: Option<RequestData>,
-    req: BodyStream,
-    res: BodyStream,
+    request: Option<Request>,
+    request_body: BodyStream,
+    response_body: BodyStream,
+    bytes_sent: u64,
     score: i64,
     matched_rules: Vec<MatchedRule>,
-    action: String,
+    action: &'static str,
 }
 
 impl Transaction {
     pub(crate) fn new(waf: Arc<Waf>) -> Self {
         let mut ctx = scheme::new_context(&waf.scheme);
         waf.lists.install(&mut ctx, &waf.scheme);
-        let req = BodyStream::new(waf.body.max_request_body_buffer);
-        let res = BodyStream::new(waf.body.max_response_body_buffer);
+        let request_body = BodyStream::new(waf.body.max_request_body_buffer);
+        let response_body = BodyStream::new(waf.body.max_response_body_buffer);
         Self {
             waf,
             id: uuid::Uuid::new_v4().to_string(),
             start: Instant::now(),
             ctx,
             request: None,
-            req,
-            res,
+            request_body,
+            response_body,
+            bytes_sent: 0,
             score: 0,
             matched_rules: Vec::new(),
-            action: "pass".into(),
+            action: "pass",
         }
     }
 
@@ -186,418 +206,293 @@ impl Transaction {
         &self.id
     }
 
-    pub fn waf(&self) -> &Waf {
-        &self.waf
-    }
-
-    /// The terminal action taken so far: `pass`, `allow`, `block` or
-    /// `challenge`.
+    /// The terminal action taken so far: `pass`, `allow` or `block`.
     pub fn action(&self) -> &str {
-        &self.action
+        self.action
     }
 
-    /// Record the request without evaluating any rules, so that [`finish`]
-    /// can still log it. For requests the host answers itself.
-    ///
-    /// [`finish`]: Transaction::finish
-    pub fn set_request(&mut self, request: RequestData) {
-        self.request = Some(request);
-    }
-
-    /// Request-headers phase. Resolves GeoIP when the host did not, populates
-    /// the request fields, runs JWT validation, then evaluates the phase's
-    /// rules.
-    pub fn request_headers(&mut self, mut request: RequestData) -> Verdict {
-        if request.geo.is_none()
-            && let (Some(ip), Some(geoip)) = (request.client_ip, self.waf.geoip.as_ref())
+    /// Request-headers phase. Resolves GeoIP when the host did not and a
+    /// rule needs it, validates JWTs, then evaluates the phase's rules.
+    pub fn request_headers(
+        &mut self,
+        request: &http::request::Parts,
+        mut connection: Connection,
+    ) -> Verdict {
+        if connection.geo.is_none()
+            && let (Some(ip), Some(geoip)) = (connection.client_ip, &self.waf.geoip)
+            && self.waf.uses_geo()
         {
-            request.geo = Some(GeoData::from(&geoip.lookup(ip)));
+            connection.geo = Some(geoip.lookup(ip));
         }
 
-        let waf = Arc::clone(&self.waf);
-        populate::request_fields(&mut self.ctx, &waf.scheme, &request);
-        if !waf.jwt.is_empty() {
-            let outcomes = waf.jwt.evaluate(&self.ctx);
-            populate::jwt_fields(&mut self.ctx, &waf.scheme, &outcomes);
+        let request = self.request.insert(Request::new(request, connection));
+        let mut fields = FieldWriter {
+            ctx: &mut self.ctx,
+            scheme: &self.waf.scheme,
+            used: &self.waf.used_fields,
+        };
+        populate::request_fields(&mut fields, request);
+        if !self.waf.jwt.is_empty() {
+            let outcomes = self.waf.jwt.evaluate(fields.ctx);
+            populate::jwt_fields(&mut fields, &outcomes);
         }
-        self.request = Some(request);
 
-        match self.evaluate(&Phase::RequestHeaders) {
-            RuleAction::Block {
-                status_code,
-                content_type,
-                content,
-                ..
-            } => Verdict::Block(Intervention {
-                status_code,
-                content_type,
-                content,
-            }),
-            RuleAction::Allow { .. } => Verdict::Allow,
-            RuleAction::Challenge { .. } => {
-                let Some(cm) = waf.challenge.as_ref() else {
-                    return Verdict::Pass;
-                };
-                let request = self.request.as_ref().expect("request was just set");
-                let client_ip = request
-                    .client_ip
-                    .map(|ip| ip.to_string())
-                    .unwrap_or_default();
-                let cookie = populate::get_header(&request.headers, "cookie");
-                if cm.is_verified(cookie, &client_ip) {
-                    Verdict::Pass
-                } else {
-                    Verdict::Challenge
-                }
-            }
-            RuleAction::NoMatch => Verdict::Pass,
-        }
+        self.header_verdict(Phase::RequestHeaders)
     }
 
-    /// Feed a request body chunk. Call with `end_of_stream` on the last chunk
-    /// (which may be empty).
-    pub fn request_body_chunk(&mut self, data: &[u8], end_of_stream: bool) -> BodyVerdict {
-        let waf = Arc::clone(&self.waf);
-
-        // No RequestBody rules: stream through, keeping a capped copy for
-        // field population and the audit log.
-        if !waf.has_request_body_rules {
-            self.req.buffer.feed(data);
-            if end_of_stream {
-                self.finalize_request_body();
-            }
-            return BodyVerdict::Passthrough;
-        }
-
-        if self.req.passthrough {
-            return BodyVerdict::Passthrough;
-        }
-
-        self.req.buffer.feed(data);
-        self.req.pending.extend_from_slice(data);
-
-        // Over the limit: evaluate the inspected prefix now, with
-        // `http.request.body.truncated` set, and stream the rest uninspected.
-        if !end_of_stream && self.req.buffer.truncated {
-            self.finalize_request_body();
-            if let Some(intervention) = self.evaluate_body_phase(&Phase::RequestBody) {
-                return BodyVerdict::Block(intervention);
-            }
-            self.req.passthrough = true;
-            return BodyVerdict::Forward(self.req.release());
-        }
-
-        if end_of_stream {
-            self.finalize_request_body();
-            if let Some(intervention) = self.evaluate_body_phase(&Phase::RequestBody) {
-                return BodyVerdict::Block(intervention);
-            }
-            return BodyVerdict::Forward(self.req.release());
-        }
-
-        BodyVerdict::Hold
+    /// Feed a chunk of the request body. Set `end` on the last one, which
+    /// may be empty; a request without a body still needs that one call.
+    pub fn request_body(&mut self, chunk: Bytes, end: bool) -> BodyVerdict {
+        self.body(Direction::Request, chunk, end)
     }
 
-    /// Response-headers phase.
-    pub fn response_headers(&mut self, response: ResponseData) -> Verdict {
-        let waf = Arc::clone(&self.waf);
-        populate::response_fields(&mut self.ctx, &waf.scheme, &response);
-        match self.evaluate(&Phase::ResponseHeaders) {
-            RuleAction::Block {
-                status_code,
-                content_type,
-                content,
-                ..
-            } => Verdict::Block(Intervention {
-                status_code,
-                content_type,
-                content,
-            }),
-            RuleAction::Allow { .. } => Verdict::Allow,
-            RuleAction::Challenge { .. } | RuleAction::NoMatch => Verdict::Pass,
-        }
+    /// Response-headers phase. A blocked response can still be replaced
+    /// entirely, since nothing was sent to the client yet.
+    pub fn response_headers(&mut self, response: &http::response::Parts) -> Verdict {
+        let mut fields = FieldWriter {
+            ctx: &mut self.ctx,
+            scheme: &self.waf.scheme,
+            used: &self.waf.used_fields,
+        };
+        populate::response_fields(&mut fields, response);
+        self.header_verdict(Phase::ResponseHeaders)
     }
 
-    /// Feed a response body chunk. Call with `end_of_stream` on the last
-    /// chunk (which may be empty).
-    pub fn response_body_chunk(&mut self, data: &[u8], end_of_stream: bool) -> BodyVerdict {
-        let waf = Arc::clone(&self.waf);
-        let settings = &waf.body;
-
-        // Not inspecting, or nothing to act on: stream through, evaluating
-        // only for side effects (scores, logging, payload capture).
-        if !settings.inspect_response_body || !waf.has_response_body_rules {
-            if settings.inspect_response_body {
-                self.res.buffer.feed(data);
-                if end_of_stream {
-                    self.finalize_response_body();
-                    self.evaluate(&Phase::ResponseBody);
-                }
-            }
-            return BodyVerdict::Passthrough;
+    /// Feed a chunk of the response body. Set `end` on the last one, which
+    /// may be empty.
+    pub fn response_body(&mut self, chunk: Bytes, end: bool) -> BodyVerdict {
+        let verdict = self.body(Direction::Response, chunk, end);
+        match &verdict {
+            BodyVerdict::Forward(data) => self.bytes_sent += data.len() as u64,
+            BodyVerdict::Block(intervention) => self.sent_instead(intervention),
+            BodyVerdict::Hold => {}
         }
-
-        if self.res.blocked {
-            return BodyVerdict::Hold;
-        }
-        if self.res.passthrough {
-            return BodyVerdict::Passthrough;
-        }
-
-        self.res.buffer.feed(data);
-        self.res.pending.extend_from_slice(data);
-
-        // Over the limit: as for requests, with `http.response.body.truncated`.
-        if !end_of_stream && self.res.buffer.truncated {
-            self.finalize_response_body();
-            if let Some(intervention) = self.evaluate_body_phase(&Phase::ResponseBody) {
-                return self.suppress_response(intervention);
-            }
-            self.res.passthrough = true;
-            return BodyVerdict::Forward(self.res.release());
-        }
-
-        if end_of_stream {
-            self.finalize_response_body();
-            if let Some(intervention) = self.evaluate_body_phase(&Phase::ResponseBody) {
-                return self.suppress_response(intervention);
-            }
-            return BodyVerdict::Forward(self.res.release());
-        }
-
-        BodyVerdict::Hold
+        verdict
     }
 
-    /// Logging phase. Runs the `logging` rules, writes the audit entry if any
-    /// rule matched, and summarizes the transaction for the host.
-    pub fn finish(&mut self, outcome: ResponseOutcome<'_>) -> TransactionSummary {
-        self.evaluate(&Phase::Logging);
-
-        let elapsed = self.start.elapsed();
-        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-
-        let (client_ip, method, protocol, host, path, query) = match &self.request {
-            Some(req) => (
-                req.client_ip
-                    .map(|ip| ip.to_string())
-                    .unwrap_or_else(|| "-".into()),
-                req.method.clone(),
-                req.version.clone(),
-                if req.host.is_empty() {
-                    "-".to_string()
-                } else {
-                    req.host.clone()
-                },
-                req.path.clone(),
-                req.query.clone(),
+    fn body(&mut self, direction: Direction, chunk: Bytes, end: bool) -> BodyVerdict {
+        let (phase, stream, collect, hold) = match direction {
+            Direction::Request => (
+                Phase::RequestBody,
+                &mut self.request_body,
+                true,
+                self.waf.has_request_body_rules,
             ),
-            None => (
-                "-".into(),
-                String::new(),
-                String::new(),
-                "-".into(),
-                String::new(),
-                String::new(),
+            Direction::Response => (
+                Phase::ResponseBody,
+                &mut self.response_body,
+                self.waf.body.inspect_response_body,
+                self.waf.rewrites_response_body(),
             ),
         };
 
+        stream.received += chunk.len() as u64;
+        match stream.flow {
+            Flow::Collecting => {}
+            Flow::Released => return BodyVerdict::Forward(chunk),
+            Flow::Blocked => return BodyVerdict::Hold,
+        }
+
+        // Nothing can act on the body: stream it through, keeping a copy for
+        // rules in later phases and the audit log.
+        if !hold {
+            if collect {
+                stream.copy(&chunk);
+                if end {
+                    stream.release();
+                    self.body_fields(direction);
+                }
+            }
+            return BodyVerdict::Forward(chunk);
+        }
+
+        stream.hold(chunk);
+        // Past the limit the rules decide on what was collected, and the
+        // rest streams through uninspected.
+        if !end && stream.held() <= stream.limit {
+            return BodyVerdict::Hold;
+        }
+        let held = stream.release();
+        self.body_fields(direction);
+        match self.evaluate(&phase) {
+            None => BodyVerdict::Forward(held),
+            Some(intervention) => {
+                match direction {
+                    Direction::Request => {
+                        self.request_body.flow = Flow::Blocked;
+                        self.sent_instead(&intervention);
+                    }
+                    Direction::Response => self.response_body.flow = Flow::Blocked,
+                }
+                BodyVerdict::Block(intervention)
+            }
+        }
+    }
+
+    /// Populate the fields of a body that was just collected.
+    fn body_fields(&mut self, direction: Direction) {
+        let mut fields = FieldWriter {
+            ctx: &mut self.ctx,
+            scheme: &self.waf.scheme,
+            used: &self.waf.used_fields,
+        };
+        match direction {
+            Direction::Request if fields.used.any_under("http.request.body.") => {
+                let headers = self.request.as_ref().map(|r| &r.headers);
+                let body = &self.request_body;
+                populate::body_fields(
+                    &mut fields,
+                    headers.unwrap_or(&HeaderMap::new()),
+                    &body.collected,
+                    body.received,
+                    body.truncated(),
+                );
+            }
+            Direction::Response if fields.used.any_under("http.response.body.") => {
+                let body = &self.response_body;
+                populate::response_body_fields(
+                    &mut fields,
+                    &body.collected,
+                    body.received,
+                    body.truncated(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Logging phase, once the exchange is over, however it ended. Runs the
+    /// `logging` rules, writes the audit entry if any rule matched, and
+    /// summarizes the transaction for the host.
+    ///
+    /// `response` is what was sent to the client, if anything was.
+    pub fn finish(
+        &mut self,
+        response: Option<&http::response::Parts>,
+        error: Option<String>,
+    ) -> TransactionSummary {
+        // Blocking is no longer possible; only the record matters.
+        let _ = self.evaluate(&Phase::Logging);
+
+        let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let or_dash = |s: String| if s.is_empty() { "-".into() } else { s };
+        let request = self.request.as_ref();
+        let client_ip = request.and_then(|r| r.conn.client_ip);
         let summary = TransactionSummary {
             request_id: self.id.clone(),
-            timestamp: timestamp.clone(),
-            client_ip: client_ip.clone(),
-            method: method.clone(),
-            protocol: protocol.clone(),
-            host: host.clone(),
-            path: path.clone(),
-            query: query.clone(),
-            status: outcome.status,
-            duration_ms: elapsed.as_secs_f64() * 1000.0,
-            bytes_received: self.req.buffer.total_size,
-            bytes_sent: self.res.buffer.total_size,
-            error: outcome.error,
-            waf_action: self.action.clone(),
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            client_ip: or_dash(client_ip.map(|ip| ip.to_string()).unwrap_or_default()),
+            method: request.map(|r| r.method.to_string()).unwrap_or_default(),
+            protocol: request.map(|r| r.protocol().into()).unwrap_or_default(),
+            host: or_dash(request.map(|r| lossy(r.host())).unwrap_or_default()),
+            path: request.map(|r| r.path().into()).unwrap_or_default(),
+            query: request.map(|r| r.query().into()).unwrap_or_default(),
+            status: response.map_or(0, |r| r.status.as_u16()),
+            duration_ms: self.start.elapsed().as_secs_f64() * 1000.0,
+            bytes_received: self.request_body.received,
+            bytes_sent: self.bytes_sent,
+            error,
+            waf_action: self.action.into(),
             waf_matched_rules: self.matched_rules.iter().map(|r| r.id.clone()).collect(),
         };
 
-        if self.matched_rules.is_empty() || self.waf.audit_log.is_empty() {
-            return summary;
+        if !self.matched_rules.is_empty() && !self.waf.audit_log.is_empty() {
+            let entry = self.audit_entry(&summary, response);
+            self.waf.audit_log.write(&entry);
         }
+        summary
+    }
 
-        let headers = self
-            .request
-            .as_ref()
-            .map(|r| Headers::group(&r.headers))
-            .unwrap_or_default();
-        let body = lossy_body(&self.req.buffer.buf);
-
-        let response = outcome.headers.map(|headers| AuditResponse {
-            status: outcome.status,
-            headers: Headers::group(headers),
-            body: lossy_body(&self.res.buffer.buf),
-            body_size: self.res.buffer.total_size,
-        });
-
-        let audit = AuditLogEntry {
-            request_id: self.id.clone(),
-            timestamp,
+    fn audit_entry(
+        &mut self,
+        summary: &TransactionSummary,
+        response: Option<&http::response::Parts>,
+    ) -> AuditLogEntry {
+        // The exchange may have ended before the whole body arrived.
+        for body in [&mut self.request_body, &mut self.response_body] {
+            if body.flow == Flow::Collecting {
+                body.release();
+            }
+        }
+        let text = |body: &BodyStream| {
+            let data = &body.collected;
+            (!data.is_empty()).then(|| String::from_utf8_lossy(data).into_owned())
+        };
+        let headers = self.request.as_ref().map(|r| &r.headers);
+        AuditLogEntry {
+            request_id: summary.request_id.clone(),
+            timestamp: summary.timestamp.clone(),
             waf: AuditWaf {
-                action: std::mem::take(&mut self.action),
+                action: self.action.into(),
                 detection_only: self.waf.detection_only,
                 score: self.score,
                 rules: std::mem::take(&mut self.matched_rules),
             },
             request: AuditRequest {
-                client_ip,
-                method,
-                protocol,
-                host,
-                path,
-                query,
-                headers,
-                body,
-                body_size: self.req.buffer.total_size,
+                client_ip: summary.client_ip.clone(),
+                method: summary.method.clone(),
+                protocol: summary.protocol.clone(),
+                host: summary.host.clone(),
+                path: summary.path.clone(),
+                query: summary.query.clone(),
+                headers: headers.map(Headers::from).unwrap_or_default(),
+                body: text(&self.request_body),
+                body_size: self.request_body.received,
             },
-            response,
-        };
-
-        self.waf.audit_log.write(&audit);
-        summary
+            response: response.map(|response| AuditResponse {
+                status: summary.status,
+                headers: Headers::from(&response.headers),
+                body: text(&self.response_body),
+                body_size: self.response_body.received,
+            }),
+        }
     }
 
-    /// Run one phase's rules, recording the outcome. In detection-only mode
-    /// the outcome is recorded but reported as no match.
-    fn evaluate(&mut self, phase: &Phase) -> RuleAction {
-        let waf = Arc::clone(&self.waf);
-        let action = waf.engine.evaluate(
+    fn header_verdict(&mut self, phase: Phase) -> Verdict {
+        match self.evaluate(&phase) {
+            None => Verdict::Pass,
+            Some(intervention) => {
+                self.sent_instead(&intervention);
+                Verdict::Block(intervention)
+            }
+        }
+    }
+
+    /// Run one phase's rules, recording the outcome, and return the response
+    /// to block with. In detection-only mode there is never one.
+    fn evaluate(&mut self, phase: &Phase) -> Option<Intervention> {
+        let action = self.waf.engine.evaluate(
             phase,
             &mut self.ctx,
             &mut self.score,
             &mut self.matched_rules,
         );
-
-        let taken = match &action {
-            RuleAction::Block { .. } => Some("block"),
-            RuleAction::Allow { .. } => Some("allow"),
-            RuleAction::Challenge { .. } => Some("challenge"),
+        match action {
             RuleAction::NoMatch => None,
-        };
-        if let Some(name) = taken {
-            self.action = name.into();
-        }
-
-        if waf.detection_only {
-            RuleAction::NoMatch
-        } else {
-            action
-        }
-    }
-
-    fn evaluate_body_phase(&mut self, phase: &Phase) -> Option<Intervention> {
-        match self.evaluate(phase) {
+            RuleAction::Allow { .. } => {
+                self.action = "allow";
+                None
+            }
             RuleAction::Block {
                 status_code,
                 content_type,
                 content,
                 ..
-            } => Some(Intervention {
-                status_code,
-                content_type,
-                content,
-            }),
-            _ => None,
+            } => {
+                self.action = "block";
+                (!self.waf.detection_only).then_some(Intervention {
+                    status_code,
+                    content_type,
+                    content,
+                })
+            }
         }
     }
 
-    fn suppress_response(&mut self, intervention: Intervention) -> BodyVerdict {
-        self.res.blocked = true;
-        self.res.pending.clear();
-        BodyVerdict::Block(intervention)
+    /// Count the content of a block response.
+    fn sent_instead(&mut self, intervention: &Intervention) {
+        self.bytes_sent += intervention.content.as_ref().map_or(0, |c| c.len() as u64);
     }
-
-    /// Populate the request-body fields (raw, form, multipart) from the
-    /// buffer.
-    fn finalize_request_body(&mut self) {
-        let waf = Arc::clone(&self.waf);
-        let headers = self.request.as_ref().map(|r| r.headers.as_slice());
-        let content_type = headers
-            .and_then(|h| populate::get_header(h, "content-type"))
-            .map(str::to_string);
-        let body = &self.req.buffer;
-        // Like Cloudflare, report the declared size: the received bytes stop
-        // counting once an oversized body streams through uninspected.
-        let size = headers
-            .and_then(populate::declared_body_size)
-            .unwrap_or(body.total_size as u64);
-        populate::body_fields(
-            &mut self.ctx,
-            &waf.scheme,
-            &body.buf,
-            size,
-            body.truncated,
-            content_type.as_deref(),
-        );
-        if let Some(boundary) = content_type
-            .as_deref()
-            .and_then(|ct| multer::parse_boundary(ct).ok())
-        {
-            let parts = parse_multipart(&body.buf, boundary);
-            populate::multipart_fields(&mut self.ctx, &waf.scheme, &parts);
-        }
-    }
-
-    fn finalize_response_body(&mut self) {
-        let waf = Arc::clone(&self.waf);
-        let body = &self.res.buffer;
-        populate::response_body_fields(
-            &mut self.ctx,
-            &waf.scheme,
-            &body.buf,
-            body.total_size,
-            body.truncated,
-        );
-    }
-}
-
-fn lossy_body(buf: &[u8]) -> Option<String> {
-    if buf.is_empty() {
-        None
-    } else {
-        Some(String::from_utf8_lossy(buf).into_owned())
-    }
-}
-
-/// Parse a complete (possibly truncated) multipart body into its parts.
-fn parse_multipart(body: &[u8], boundary: String) -> Vec<MultipartPartData> {
-    let data = bytes::Bytes::copy_from_slice(body);
-    let stream = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(data) });
-    futures::executor::block_on(async move {
-        let mut multipart = multer::Multipart::new(stream, boundary);
-        let mut parts = Vec::new();
-        while let Ok(Some(field)) = multipart.next_field().await {
-            let name = field.name().map(String::from);
-            let filename = field.file_name().map(String::from);
-            let content_type = field.content_type().map(|m| m.to_string());
-            let header = |name: &str| {
-                field
-                    .headers()
-                    .get(name)
-                    .and_then(|v| v.to_str().ok())
-                    .map(String::from)
-            };
-            let content_disposition = header("content-disposition");
-            let content_transfer_encoding = header("content-transfer-encoding");
-            let value = field.text().await.unwrap_or_default();
-            parts.push(MultipartPartData {
-                name,
-                filename,
-                content_type,
-                content_disposition,
-                content_transfer_encoding,
-                value,
-            });
-        }
-        parts
-    })
 }
 
 #[cfg(test)]
@@ -608,9 +503,8 @@ mod tests {
     use crate::config::WafConfig;
     use crate::firewall::BodySettings;
     use crate::logging::{AuditLogEntry, AuditSink};
+    use crate::request::test_support::parts;
 
-    /// A firewall from top-level `settings` YAML plus root-ruleset `rules`
-    /// (a YAML list, unindented).
     /// Audit entries written by a test WAF, instead of going to a file.
     struct Capture(Arc<Mutex<Vec<AuditLogEntry>>>);
 
@@ -621,10 +515,24 @@ mod tests {
     }
 
     fn waf(settings: &str, rules: &str) -> Arc<Waf> {
-        waf_with_audit(settings, rules).0
+        waf_with(BodySettings::default(), settings, rules).0
+    }
+
+    fn waf_with_body(body: BodySettings, rules: &str) -> Arc<Waf> {
+        waf_with(body, "", rules).0
     }
 
     fn waf_with_audit(settings: &str, rules: &str) -> (Arc<Waf>, Arc<Mutex<Vec<AuditLogEntry>>>) {
+        waf_with(BodySettings::default(), settings, rules)
+    }
+
+    /// A firewall from top-level `settings` YAML plus root-ruleset `rules`
+    /// (a YAML list, unindented).
+    fn waf_with(
+        body: BodySettings,
+        settings: &str,
+        rules: &str,
+    ) -> (Arc<Waf>, Arc<Mutex<Vec<AuditLogEntry>>>) {
         let rules: String = rules
             .trim_matches('\n')
             .lines()
@@ -633,34 +541,61 @@ mod tests {
         let yaml =
             format!("{settings}\nrulesets:\n  - name: main\n    kind: root\n    rules:\n{rules}");
         let config = WafConfig::from_yaml(&yaml).expect("config should parse");
-        let mut waf = Waf::from_config(&config).expect("waf should build");
-        // Body settings are the host's; tests give them alongside the WAF's.
-        if !settings.trim().is_empty() {
-            let body: BodySettings = crate::config::parse_yaml(settings).expect("body settings");
-            waf.set_body_settings(body);
-        }
         let audits = Arc::new(Mutex::new(Vec::new()));
-        waf.add_audit_sink(Box::new(Capture(Arc::clone(&audits))));
-        (Arc::new(waf), audits)
+        let waf = Waf::builder(&config)
+            .body_settings(body)
+            .audit_sink(Capture(Arc::clone(&audits)))
+            .build()
+            .expect("waf should build");
+        (waf, audits)
     }
 
-    fn request(path: &str, headers: &[(&str, &str)]) -> RequestData {
-        RequestData {
-            client_ip: Some("10.0.0.1".parse().unwrap()),
-            is_tls: false,
-            method: "POST".into(),
-            version: "HTTP/1.1".into(),
-            host: "example.com".into(),
-            full_uri: format!("http://example.com{path}"),
-            uri: path.into(),
-            path: path.into(),
-            query: String::new(),
-            extension: String::new(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-            geo: None,
+    /// Start a transaction with the headers phase of `POST path`.
+    fn start(waf: &Arc<Waf>, path: &str, headers: &[(&str, &str)]) -> (Transaction, Verdict) {
+        let mut headers: Vec<(&str, &[u8])> =
+            headers.iter().map(|(k, v)| (*k, v.as_bytes())).collect();
+        headers.push(("host", b"example.com"));
+        let mut tx = waf.transaction();
+        let verdict = tx.request_headers(
+            &parts("POST", path, &headers),
+            Connection {
+                client_ip: Some("10.0.0.1".parse().unwrap()),
+                ..Default::default()
+            },
+        );
+        (tx, verdict)
+    }
+
+    /// Past the headers phase of a request nothing objects to.
+    fn started(waf: &Arc<Waf>) -> Transaction {
+        let (tx, verdict) = start(waf, "/", &[]);
+        assert_eq!(verdict, Verdict::Pass);
+        tx
+    }
+
+    fn response(status: u16, headers: &[(&str, &str)]) -> http::response::Parts {
+        let mut builder = http::Response::builder().status(status);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(()).unwrap().into_parts().0
+    }
+
+    fn forward(data: &'static [u8]) -> BodyVerdict {
+        BodyVerdict::Forward(Bytes::from_static(data))
+    }
+
+    fn request_limit(max_request_body_buffer: usize) -> BodySettings {
+        BodySettings {
+            max_request_body_buffer,
+            ..Default::default()
+        }
+    }
+
+    fn inspect_responses() -> BodySettings {
+        BodySettings {
+            inspect_response_body: true,
+            ..Default::default()
         }
     }
 
@@ -701,24 +636,16 @@ mod tests {
 
     #[test]
     fn request_headers_block_returns_the_rule_response() {
-        let mut tx = waf("", BLOCK_ADMIN).transaction();
-        assert_eq!(
-            tx.request_headers(request("/admin", &[])),
-            Verdict::Block(block(418, Some("nope")))
-        );
+        let (tx, verdict) = start(&waf("", BLOCK_ADMIN), "/admin", &[]);
+        assert_eq!(verdict, Verdict::Block(block(418, Some("nope"))));
         assert_eq!(tx.action(), "block");
     }
 
     #[test]
     fn request_headers_pass_when_nothing_matches() {
-        let mut tx = waf("", BLOCK_ADMIN).transaction();
-        assert_eq!(tx.request_headers(request("/", &[])), Verdict::Pass);
+        let mut tx = started(&waf("", BLOCK_ADMIN));
         assert_eq!(tx.action(), "pass");
-        let record = tx.finish(ResponseOutcome {
-            status: 200,
-            headers: Some(&[]),
-            error: None,
-        });
+        let record = tx.finish(Some(&response(200, &[])), None);
         assert!(record.waf_matched_rules.is_empty());
         assert_eq!(record.waf_action, "pass");
         assert_eq!(record.method, "POST");
@@ -728,93 +655,77 @@ mod tests {
     }
 
     #[test]
+    fn allow_ends_the_phase_but_not_the_transaction() {
+        let rules = format!(
+            r#"
+- id: trusted
+  action: allow
+  expression: 'http.request.uri.path == "/admin"'
+{BLOCK_ADMIN}{BLOCK_EVIL_BODY}"#
+        );
+        let (mut tx, verdict) = start(&waf("", &rules), "/admin", &[]);
+        assert_eq!(verdict, Verdict::Pass);
+        assert_eq!(tx.action(), "allow");
+        assert_eq!(
+            tx.request_body(Bytes::from_static(b"evil"), true),
+            BodyVerdict::Block(block(403, None))
+        );
+    }
+
+    #[test]
     fn detection_only_passes_but_records_the_block() {
         let (waf, audits) = waf_with_audit("detection_only: true", BLOCK_ADMIN);
-        let mut tx = waf.transaction();
-        assert_eq!(tx.request_headers(request("/admin", &[])), Verdict::Pass);
+        let (mut tx, verdict) = start(&waf, "/admin", &[]);
+        assert_eq!(verdict, Verdict::Pass);
         assert_eq!(tx.action(), "block");
-        let summary = tx.finish(ResponseOutcome {
-            status: 200,
-            headers: None,
-            error: None,
-        });
+        let summary = tx.finish(Some(&response(200, &[])), None);
         assert_eq!(summary.waf_action, "block");
         assert_eq!(summary.waf_matched_rules, ["admin"]);
         let audits = audits.lock().unwrap();
         let audit = audits
             .first()
             .expect("matched rule should produce an audit entry");
+        assert!(audit.waf.detection_only);
         assert_eq!(audit.waf.action, "block");
         assert_eq!(audit.waf.rules[0].id, "admin");
     }
 
     #[test]
-    fn challenge_rule_without_cookie_serves_the_page() {
-        let settings = r#"
-challenge:
-  turnstile_site_key: site
-  turnstile_secret_key: secret
-  cookie_secret: cookie
-"#;
-        let rules = r#"
-- id: ch
-  action: challenge
-  expression: 'true'
-"#;
-        let waf = waf(settings, rules);
-        let mut tx = waf.transaction();
-        assert_eq!(tx.request_headers(request("/", &[])), Verdict::Challenge);
-
-        // A cookie minted for the same client passes.
-        let cookie = waf.challenge().unwrap().create_cookie("10.0.0.1");
-        let cookie = cookie.split(';').next().unwrap();
-        let mut tx = waf.transaction();
-        assert_eq!(
-            tx.request_headers(request("/", &[("cookie", cookie)])),
-            Verdict::Pass
-        );
-    }
-
-    #[test]
     fn request_body_streams_through_without_body_rules() {
-        let mut tx = waf("", BLOCK_ADMIN).transaction();
-        tx.request_headers(request("/", &[]));
-        assert_eq!(
-            tx.request_body_chunk(b"abc", false),
-            BodyVerdict::Passthrough
-        );
-        assert_eq!(
-            tx.request_body_chunk(b"def", true),
-            BodyVerdict::Passthrough
-        );
-        let record = tx.finish(ResponseOutcome {
-            status: 200,
-            headers: None,
-            error: None,
-        });
+        let mut tx = started(&waf("", BLOCK_ADMIN));
+        for (chunk, end) in [(&b"abc"[..], false), (b"def", true)] {
+            assert_eq!(
+                tx.request_body(Bytes::from_static(chunk), end),
+                forward(chunk)
+            );
+        }
+        let record = tx.finish(Some(&response(200, &[])), None);
         assert_eq!(record.bytes_received, 6);
     }
 
     #[test]
     fn request_body_is_held_then_released() {
-        let mut tx = waf("", BLOCK_EVIL_BODY).transaction();
-        tx.request_headers(request("/", &[]));
-        assert_eq!(tx.request_body_chunk(b"hel", false), BodyVerdict::Hold);
-        assert_eq!(
-            tx.request_body_chunk(b"lo", true),
-            BodyVerdict::Forward(b"hello".to_vec())
-        );
+        let waf = waf("", BLOCK_EVIL_BODY);
+        let mut tx = started(&waf);
+        let mut feed = |chunk, end| tx.request_body(Bytes::from_static(chunk), end);
+        assert_eq!(feed(b"he", false), BodyVerdict::Hold);
+        assert_eq!(feed(b"ll", false), BodyVerdict::Hold);
+        assert_eq!(feed(b"o", true), forward(b"hello"));
+
+        // A body in one piece is handed back as it came, not copied.
+        let body = Bytes::from(b"hello".to_vec());
+        match started(&waf).request_body(body.clone(), true) {
+            BodyVerdict::Forward(out) => assert_eq!(out.as_ptr(), body.as_ptr()),
+            other => panic!("expected Forward, got {other:?}"),
+        }
     }
 
     #[test]
     fn request_body_block_at_end_of_stream() {
-        let mut tx = waf("", BLOCK_EVIL_BODY).transaction();
-        tx.request_headers(request("/", &[]));
-        assert_eq!(tx.request_body_chunk(b"so ", false), BodyVerdict::Hold);
-        assert_eq!(
-            tx.request_body_chunk(b"evil", true),
-            BodyVerdict::Block(block(403, None))
-        );
+        let mut tx = started(&waf("", BLOCK_EVIL_BODY));
+        let mut feed = |chunk, end| tx.request_body(Bytes::from_static(chunk), end);
+        assert_eq!(feed(b"so ev", false), BodyVerdict::Hold);
+        assert_eq!(feed(b"il", true), BodyVerdict::Block(block(403, None)));
         assert_eq!(tx.action(), "block");
     }
 
@@ -828,20 +739,15 @@ challenge:
   action_parameters:
     response: { status_code: 413, content: "request body too large" }
 "#;
-        let mut tx = waf("max_request_body_buffer: 4", rules).transaction();
-        tx.request_headers(request("/", &[]));
+        let waf = waf_with_body(request_limit(4), rules);
         assert_eq!(
-            tx.request_body_chunk(b"abcdef", false),
+            started(&waf).request_body(Bytes::from_static(b"abcdef"), false),
             BodyVerdict::Block(block(413, Some("request body too large")))
         );
-        assert_eq!(tx.action(), "block");
-
         // A body within the limit is not truncated.
-        let mut tx = waf("max_request_body_buffer: 4", rules).transaction();
-        tx.request_headers(request("/", &[]));
         assert_eq!(
-            tx.request_body_chunk(b"abcd", true),
-            BodyVerdict::Forward(b"abcd".to_vec())
+            started(&waf).request_body(Bytes::from_static(b"abcd"), true),
+            forward(b"abcd")
         );
     }
 
@@ -858,55 +764,50 @@ challenge:
   action: block
   expression: http.request.body.size == 10 and http.request.body.truncated
 "#;
-        let settings = "max_request_body_buffer: 4";
+        let waf = waf_with_body(request_limit(4), rules);
         // Declared too large: refused in the headers phase, body unread.
-        let mut tx = waf(settings, rules).transaction();
-        let verdict = tx.request_headers(request("/", &[("content-length", "11")]));
+        let (_, verdict) = start(&waf, "/", &[("content-length", "11")]);
         assert_eq!(verdict, Verdict::Block(block(413, None)));
 
         // The body phase reports the declared size, not the bytes received
         // before inspection stopped.
-        let mut tx = waf(settings, rules).transaction();
-        tx.request_headers(request("/", &[("content-length", "10")]));
+        let (mut tx, _) = start(&waf, "/", &[("content-length", "10")]);
         assert_eq!(
-            tx.request_body_chunk(b"abcdef", false),
+            tx.request_body(Bytes::from_static(b"abcdef"), false),
             BodyVerdict::Block(block(403, None))
         );
 
         // Without Content-Length, the received bytes.
-        let mut tx = waf(settings, rules).transaction();
-        tx.request_headers(request("/", &[("transfer-encoding", "chunked")]));
+        let (mut tx, _) = start(&waf, "/", &[("transfer-encoding", "chunked")]);
         assert_eq!(
-            tx.request_body_chunk(b"abcdef", false),
-            BodyVerdict::Forward(b"abcdef".to_vec())
+            tx.request_body(Bytes::from_static(b"abcdef"), false),
+            forward(b"abcdef")
         );
     }
 
     #[test]
     fn request_body_over_limit_releases_then_streams() {
-        let settings = "max_request_body_buffer: 4";
-        let mut tx = waf(settings, BLOCK_EVIL_BODY).transaction();
-        tx.request_headers(request("/", &[]));
-        assert_eq!(
-            tx.request_body_chunk(b"abcdef", false),
-            BodyVerdict::Forward(b"abcdef".to_vec())
-        );
-        assert_eq!(
-            tx.request_body_chunk(b"evil", false),
-            BodyVerdict::Passthrough
-        );
-        assert_eq!(tx.request_body_chunk(b"", true), BodyVerdict::Passthrough);
+        let mut tx = started(&waf_with_body(request_limit(4), BLOCK_EVIL_BODY));
+        let mut feed = |chunk, end| tx.request_body(Bytes::from_static(chunk), end);
+        assert_eq!(feed(b"abc", false), BodyVerdict::Hold);
+        assert_eq!(feed(b"def", false), forward(b"abcdef"));
+        assert_eq!(feed(b"evil", false), forward(b"evil"));
+        assert_eq!(feed(b"", true), forward(b""));
         assert_eq!(tx.action(), "pass");
+        assert_eq!(tx.finish(None, None).bytes_received, 10);
     }
 
     #[test]
     fn request_body_over_limit_blocks_on_inspected_prefix() {
-        let settings = "max_request_body_buffer: 4";
-        let mut tx = waf(settings, BLOCK_EVIL_BODY).transaction();
-        tx.request_headers(request("/", &[]));
+        let waf = waf_with_body(request_limit(4), BLOCK_EVIL_BODY);
         assert_eq!(
-            tx.request_body_chunk(b"evilxx", false),
+            started(&waf).request_body(Bytes::from_static(b"evilxx"), false),
             BodyVerdict::Block(block(403, None))
+        );
+        // Only the prefix is inspected.
+        assert_eq!(
+            started(&waf).request_body(Bytes::from_static(b"xevil"), true),
+            forward(b"xevil")
         );
     }
 
@@ -918,59 +819,72 @@ challenge:
   action: block
   expression: 'any(http.request.body.multipart.values[*] == "bad")'
 "#;
-        let mut tx = waf("", rules).transaction();
-        tx.request_headers(request(
+        let (mut tx, _) = start(
+            &waf("", rules),
             "/",
             &[("content-type", "multipart/form-data; boundary=XX")],
-        ));
+        );
         let body = b"--XX\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nbad\r\n--XX--\r\n";
         assert_eq!(
-            tx.request_body_chunk(body, true),
+            tx.request_body(Bytes::from_static(body), true),
             BodyVerdict::Block(block(403, None))
         );
     }
 
     #[test]
-    fn response_body_passes_through_when_not_inspected() {
-        let mut tx = waf("", BLOCK_SECRET_RESPONSE).transaction();
-        tx.request_headers(request("/", &[]));
+    fn response_headers_can_be_blocked() {
+        let rules = r#"
+- id: errors
+  phase: response_headers
+  action: block
+  expression: 'http.response.code == 500'
+  action_parameters:
+    response: { status_code: 502, content: "try later" }
+"#;
+        let mut tx = started(&waf("", rules));
         assert_eq!(
-            tx.response_headers(ResponseData {
-                status: 200,
-                headers: vec![]
-            }),
-            Verdict::Pass
+            tx.response_headers(&response(500, &[])),
+            Verdict::Block(block(502, Some("try later")))
         );
+        let record = tx.finish(Some(&response(502, &[])), None);
+        assert_eq!(record.status, 502);
+        assert_eq!(record.bytes_sent, 9);
+    }
+
+    #[test]
+    fn response_body_passes_through_when_not_inspected() {
+        let mut tx = started(&waf("", BLOCK_SECRET_RESPONSE));
+        assert_eq!(tx.response_headers(&response(200, &[])), Verdict::Pass);
         assert_eq!(
-            tx.response_body_chunk(b"secret", true),
-            BodyVerdict::Passthrough
+            tx.response_body(Bytes::from_static(b"secret"), true),
+            forward(b"secret")
         );
         assert_eq!(tx.action(), "pass");
+        assert_eq!(tx.finish(Some(&response(200, &[])), None).bytes_sent, 6);
     }
 
     #[test]
     fn response_body_is_held_then_released() {
-        let mut tx = waf("inspect_response_body: true", BLOCK_SECRET_RESPONSE).transaction();
-        tx.request_headers(request("/", &[]));
-        assert_eq!(tx.response_body_chunk(b"hel", false), BodyVerdict::Hold);
-        assert_eq!(
-            tx.response_body_chunk(b"lo", true),
-            BodyVerdict::Forward(b"hello".to_vec())
-        );
+        let mut tx = started(&waf_with_body(inspect_responses(), BLOCK_SECRET_RESPONSE));
+        let mut feed = |chunk, end| tx.response_body(Bytes::from_static(chunk), end);
+        assert_eq!(feed(b"hel", false), BodyVerdict::Hold);
+        assert_eq!(feed(b"lo", true), forward(b"hello"));
+        assert_eq!(tx.finish(Some(&response(200, &[])), None).bytes_sent, 5);
     }
 
     #[test]
     fn response_body_block_replaces_the_rest_of_the_body() {
-        let mut tx = waf("inspect_response_body: true", BLOCK_SECRET_RESPONSE).transaction();
-        tx.request_headers(request("/", &[]));
-        assert_eq!(tx.response_body_chunk(b"sec", false), BodyVerdict::Hold);
+        let mut tx = started(&waf_with_body(inspect_responses(), BLOCK_SECRET_RESPONSE));
+        let mut feed = |chunk, end| tx.response_body(Bytes::from_static(chunk), end);
+        assert_eq!(feed(b"sec", false), BodyVerdict::Hold);
         assert_eq!(
-            tx.response_body_chunk(b"ret", true),
+            feed(b"ret", true),
             BodyVerdict::Block(block(403, Some("redacted")))
         );
         // Anything the upstream still sends is discarded.
-        assert_eq!(tx.response_body_chunk(b"more", true), BodyVerdict::Hold);
+        assert_eq!(feed(b"more", true), BodyVerdict::Hold);
         assert_eq!(tx.action(), "block");
+        assert_eq!(tx.finish(Some(&response(200, &[])), None).bytes_sent, 8);
     }
 
     #[test]
@@ -983,11 +897,13 @@ challenge:
   action_parameters:
     response: { content: "response blocked" }
 "#;
-        let settings = "inspect_response_body: true\nmax_response_body_buffer: 4";
-        let mut tx = waf(settings, rules).transaction();
-        tx.request_headers(request("/", &[]));
+        let body = BodySettings {
+            max_response_body_buffer: 4,
+            ..inspect_responses()
+        };
+        let mut tx = started(&waf_with_body(body, rules));
         assert_eq!(
-            tx.response_body_chunk(b"abcdef", false),
+            tx.response_body(Bytes::from_static(b"abcdef"), false),
             BodyVerdict::Block(block(403, Some("response blocked")))
         );
     }
@@ -995,22 +911,18 @@ challenge:
     #[test]
     fn rewrites_response_body_only_with_inspection_and_rules() {
         assert!(!waf("", BLOCK_SECRET_RESPONSE).rewrites_response_body());
-        assert!(!waf("inspect_response_body: true", BLOCK_ADMIN).rewrites_response_body());
-        assert!(waf("inspect_response_body: true", BLOCK_SECRET_RESPONSE).rewrites_response_body());
+        assert!(!waf_with_body(inspect_responses(), BLOCK_ADMIN).rewrites_response_body());
+        assert!(waf_with_body(inspect_responses(), BLOCK_SECRET_RESPONSE).rewrites_response_body());
     }
 
     #[test]
     fn finish_builds_the_audit_entry() {
         let (waf, audits) = waf_with_audit("", BLOCK_ADMIN);
-        let mut tx = waf.transaction();
-        tx.request_headers(request("/admin", &[("user-agent", "curl")]));
-        tx.request_body_chunk(b"payload", true);
-        let headers = [("content-type".to_string(), "text/plain".to_string())];
-        let record = tx.finish(ResponseOutcome {
-            status: 418,
-            headers: Some(&headers),
-            error: None,
-        });
+        let (mut tx, _) = start(&waf, "/admin", &[("user-agent", "curl")]);
+        // The connection ends before the body does.
+        let _ = tx.request_body(Bytes::from_static(b"payload"), false);
+        let sent = response(418, &[("content-type", "text/plain")]);
+        let record = tx.finish(Some(&sent), None);
         let audits = audits.lock().unwrap();
         assert_eq!(audits.len(), 1, "one audit entry per transaction");
         let audit = &audits[0];
@@ -1021,13 +933,16 @@ challenge:
         assert_eq!(audit.request.path, "/admin");
         assert_eq!(
             audit.request.headers,
-            Headers(vec![("user-agent".into(), vec!["curl".into()])])
+            Headers(vec![
+                ("user-agent".into(), vec!["curl".into()]),
+                ("host".into(), vec!["example.com".into()])
+            ])
         );
         assert_eq!(audit.request.body.as_deref(), Some("payload"));
         assert_eq!(audit.request.body_size, 7);
         let response = audit.response.as_ref().expect("response was written");
         assert_eq!(response.status, 418);
-        assert_eq!(response.headers, Headers::group(&headers));
+        assert_eq!(response.headers, Headers::from(&sent.headers));
     }
 
     #[test]
@@ -1049,13 +964,8 @@ challenge:
   expression: 'waf.score >= 15 and http.request.uri.path == "/x"'
 "#;
         let (waf, audits) = waf_with_audit("log_payloads: true", rules);
-        let mut tx = waf.transaction();
-        tx.request_headers(request("/x", &[]));
-        tx.finish(ResponseOutcome {
-            status: 200,
-            headers: None,
-            error: None,
-        });
+        let (mut tx, _) = start(&waf, "/x", &[]);
+        tx.finish(None, None);
         let audits = audits.lock().unwrap();
         let waf = &audits[0].waf;
         assert_eq!(waf.score, 15);
@@ -1074,16 +984,12 @@ challenge:
 - id: tail
   phase: logging
   action: log
-  expression: 'true'
+  expression: 'http.request.body.raw contains "x"'
 "#;
         let (waf, audits) = waf_with_audit("", rules);
-        let mut tx = waf.transaction();
-        tx.request_headers(request("/", &[]));
-        tx.finish(ResponseOutcome {
-            status: 200,
-            headers: None,
-            error: None,
-        });
+        let mut tx = started(&waf);
+        let _ = tx.request_body(Bytes::from_static(b"xyz"), true);
+        tx.finish(None, None);
         let audits = audits.lock().unwrap();
         let audit = audits.first().expect("logging rule should be recorded");
         assert_eq!(audit.waf.rules[0].id, "tail");
@@ -1093,27 +999,10 @@ challenge:
     #[test]
     fn finish_without_a_request_still_logs() {
         let mut tx = waf("", BLOCK_ADMIN).transaction();
-        let record = tx.finish(ResponseOutcome {
-            status: 0,
-            headers: None,
-            error: Some("boom".into()),
-        });
+        let record = tx.finish(None, Some("boom".into()));
+        assert_eq!(record.status, 0);
         assert_eq!(record.host, "-");
         assert_eq!(record.client_ip, "-");
         assert_eq!(record.error.as_deref(), Some("boom"));
-    }
-
-    #[test]
-    fn set_request_logs_without_evaluating() {
-        let mut tx = waf("", BLOCK_ADMIN).transaction();
-        tx.set_request(request("/admin", &[]));
-        assert_eq!(tx.action(), "pass");
-        let record = tx.finish(ResponseOutcome {
-            status: 302,
-            headers: None,
-            error: None,
-        });
-        assert_eq!(record.path, "/admin");
-        assert!(record.waf_matched_rules.is_empty());
     }
 }

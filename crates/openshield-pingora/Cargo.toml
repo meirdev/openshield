@@ -27,8 +27,9 @@ http.workspace = true
 mimalloc.workspace = true
 pingora-prometheus.workspace = true
 libc.workspace = true
-reqwest.workspace = true
+ip_network.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+reqwest.workspace = true
 jsonwebtoken.workspace = true

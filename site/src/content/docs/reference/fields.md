@@ -13,7 +13,7 @@ Available from `request_headers`.
 
 | Field                                                                                           | Type    | Value                                                                          |
 | ----------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------ |
-| `ip.src`                                                                                        | IP      | Host-provided client address; the standalone proxy uses its immediate TCP peer |
+| `ip.src`                                                                                        | IP      | Client address; behind [trusted proxies](../../configuration/proxy/#client-addresses-and-forwarded-headers), the one they report |
 | `ip.src.asnum`                                                                                  | Integer | Autonomous system number (GeoIP)                                               |
 | `ip.src.country`, `ip.src.continent`                                                            | String  | ISO codes (GeoIP)                                                              |
 | `ip.src.is_in_european_union`                                                                   | Boolean | (GeoIP)                                                                        |
@@ -42,7 +42,7 @@ Available from `request_headers`.
 | `http.request.headers.names`, `.values`                                  | Array<String>      |                                  |
 | `http.request.cookies`                                                   | Map<Array<String>> | Cookies by name                  |
 | `http.request.cookies.names`, `.values`                                  | Array<String>      |                                  |
-| `http.user_agent`, `http.referer`, `http.cookie`, `http.x_forwarded_for` | String             | Those headers                    |
+| `http.user_agent`, `http.referer`, `http.cookie`, `http.x_forwarded_for` | String             | Those headers; several lines of one are joined |
 | `http.request.accepted_languages`                                        | Array<String>      | From `Accept-Language`, in order |
 | `http.request.timestamp.sec`, `.msec`                                    | Integer            | When the request arrived         |
 
@@ -52,7 +52,7 @@ Available from `request_body`.
 
 | Field                                                                                                                       | Type                 | Value                                                                                 |
 | --------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------- |
-| `http.request.body.raw`                                                                                                     | String               | The body, up to the buffer limit                                                      |
+| `http.request.body.raw`                                                                                                     | String               | The body as sent, up to the buffer limit                                              |
 | `http.request.body.size`                                                                                                    | Integer              | The declared `Content-Length` (available from `request_headers`), else bytes received |
 | `http.request.body.truncated`                                                                                               | Boolean              | The body was larger than the buffer                                                   |
 | `http.request.body.mime`                                                                                                    | String               | The `Content-Type`; available from `request_headers`                                  |

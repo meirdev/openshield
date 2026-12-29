@@ -147,7 +147,7 @@ mod tests {
     use wirefilter_engine::{ExecutionContext, Scheme};
 
     use super::{PRESENT_FIELD, RuleCompiler, VALID_FIELD};
-    use crate::waf::populate::owned_array;
+    use crate::waf::fields::array;
 
     fn scheme() -> Scheme {
         crate::waf::scheme::build(&["api".to_string(), "partner".to_string()])
@@ -157,7 +157,7 @@ mod tests {
         let mut ctx = crate::waf::scheme::new_context(scheme);
         for (name, ids) in [(VALID_FIELD, valid), (PRESENT_FIELD, present)] {
             let field = scheme.get_field(name).unwrap();
-            ctx.set_field_value(field, owned_array(ids.iter().map(|id| id.to_string())))
+            ctx.set_field_value(field, array(ids.iter().copied()))
                 .unwrap();
         }
         ctx

@@ -350,27 +350,23 @@ mod tests {
     }
 
     mod collections {
-        use crate::waf::data::RequestData;
+        use crate::request::test_support::parts;
+        use crate::request::{Connection, Request};
         use crate::waf::populate::request_fields;
-        use crate::waf::populate::test_support::{check, context, empty_request, scheme};
-
-        fn request() -> RequestData {
-            let mut req = empty_request();
-            req.path = "/".into();
-            req.query = "X-My-Header=1&b=2".into();
-            req.headers = vec![
-                ("x-my-header".into(), "1".into()),
-                ("accept".into(), "text/html".into()),
-                ("accept".into(), "*/*".into()),
-            ];
-            req
-        }
+        use crate::waf::populate::test_support::{check, populated};
 
         fn eval(expr: &str) -> bool {
-            let scheme = scheme();
-            let mut ctx = context(&scheme);
-            request_fields(&mut ctx, &scheme, &request());
-            check(&scheme, &ctx, expr)
+            let parts = parts(
+                "GET",
+                "/?X-My-Header=1&b=2",
+                &[
+                    ("x-my-header", b"1"),
+                    ("accept", b"text/html"),
+                    ("accept", b"*/*"),
+                ],
+            );
+            let request = Request::new(&parts, Connection::default());
+            check(&populated(|fields| request_fields(fields, &request)), expr)
         }
 
         #[test]
@@ -443,7 +439,7 @@ mod tests {
 
         #[test]
         fn coalesce_needs_two_arguments_of_one_type() {
-            let scheme = scheme();
+            let scheme = crate::waf::scheme::build(&[]);
             assert!(scheme.parse(r#"coalesce(http.host) == "a""#).is_err());
             assert!(scheme.parse(r#"coalesce(http.host, 1) == "a""#).is_err());
             assert!(
@@ -479,7 +475,7 @@ mod tests {
 
         #[test]
         fn value_must_match_the_element_type() {
-            let scheme = scheme();
+            let scheme = crate::waf::scheme::build(&[]);
             assert!(
                 scheme
                     .parse(r#"has_value(http.request.headers.names, 1)"#)
@@ -558,7 +554,7 @@ mod tests {
 
         #[test]
         fn except_rejects_bad_arguments() {
-            let scheme = scheme();
+            let scheme = crate::waf::scheme::build(&[]);
             assert!(
                 scheme
                     .parse(r#"has_key(except(http.request.headers), "a")"#)

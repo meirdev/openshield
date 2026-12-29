@@ -60,11 +60,13 @@ fn echo(mut stream: TcpStream) {
         return;
     }
     let mut content_length = 0;
+    let mut head = String::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
             break;
         }
+        head.push_str(&line);
         if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = v.trim().parse().unwrap_or(0);
         }
@@ -76,6 +78,7 @@ fn echo(mut stream: TcpStream) {
     let payload = serde_json::json!({
         "method": parts.next().unwrap_or(""),
         "path": parts.next().unwrap_or(""),
+        "head": head.to_ascii_lowercase(),
         "body": String::from_utf8_lossy(&body),
     })
     .to_string();
@@ -94,18 +97,44 @@ struct Proxy {
     log_dir: PathBuf,
 }
 
-impl Proxy {
-    fn start(upstream_port: u16) -> Self {
-        let port = free_port();
-        let dir =
-            std::env::temp_dir().join(format!("openshield-e2e-{}-{port}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+/// The openshield binary for the configuration at `config`.
+fn openshield(config: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openshield"));
+    command.arg("-c").arg(config);
+    command
+}
 
-        let examples = examples_dir();
-        let config = std::fs::read_to_string(examples.join("config.yaml"))
+/// A new directory for one test's files.
+fn test_dir(port: u16) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("openshield-e2e-{}-{port}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+impl Proxy {
+    /// The proxy with the example configuration.
+    fn example(upstream_port: u16) -> Self {
+        let config = std::fs::read_to_string(examples_dir().join("config.yaml"))
             .unwrap()
-            .replace("127.0.0.1:8080", &format!("127.0.0.1:{port}"))
             .replace("127.0.0.1:3000", &format!("127.0.0.1:{upstream_port}"));
+        Self::start(&config)
+    }
+
+    /// The proxy with one root ruleset holding `rules`, a YAML list indented
+    /// by six spaces, and other top-level `settings`.
+    fn with_rules(settings: &str, rules: &str) -> Self {
+        let rules = if rules.is_empty() { "[]" } else { rules };
+        Self::start(&format!(
+            "listen: 127.0.0.1:8080\n{settings}\nrulesets:\n  - name: main\n    kind: root\n    \
+             rules:\n      {rules}\n"
+        ))
+    }
+
+    /// The proxy with `config`, where port 8080 stands for its own.
+    fn start(config: &str) -> Self {
+        let port = free_port();
+        let dir = test_dir(port);
+        let config = config.replace("127.0.0.1:8080", &format!("127.0.0.1:{port}"));
         let config = format!(
             "{config}\npid_file: {dir}/openshield.pid\nupgrade_sock: {dir}/upgrade.sock\n",
             dir = dir.display()
@@ -113,9 +142,7 @@ impl Proxy {
         let config_path = dir.join("config.yaml");
         std::fs::write(&config_path, config).unwrap();
 
-        let child = Command::new(env!("CARGO_BIN_EXE_openshield"))
-            .arg("-c")
-            .arg(&config_path)
+        let child = openshield(&config_path)
             .stdout(std::fs::File::create(dir.join("stdout.log")).unwrap())
             .stderr(std::fs::File::create(dir.join("stderr.log")).unwrap())
             .spawn()
@@ -251,7 +278,7 @@ async fn expect(
 #[tokio::test]
 async fn example_configuration_end_to_end() {
     let upstream = spawn_upstream();
-    let proxy = Proxy::start(upstream);
+    let proxy = Proxy::example(upstream);
     let client = reqwest::Client::new();
     let url = |path: &str| format!("{}{path}", proxy.url);
     let forwarded = StatusCode::OK;
@@ -379,4 +406,279 @@ async fn example_configuration_end_to_end() {
         logs.contains("  rules:\n    no-admin-signup block\n"),
         "{logs}"
     );
+}
+
+/// Sends raw bytes on a new connection and returns the whole response.
+fn send_raw(proxy: &Proxy, headers: &[u8]) -> String {
+    let mut stream = TcpStream::connect(proxy.url.trim_start_matches("http://")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let request = [
+        b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n",
+        headers,
+        b"\r\n",
+    ]
+    .concat();
+    stream.write_all(&request).unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+fn assert_status(response: &str, status: u16, what: &str) {
+    assert!(
+        response.starts_with(&format!("HTTP/1.1 {status} ")),
+        "{what}: {response}"
+    );
+}
+
+#[test]
+fn headers_cannot_be_hidden_from_rules() {
+    let upstream = spawn_upstream();
+    let proxy = Proxy::with_rules(
+        &format!("upstream: 127.0.0.1:{upstream}"),
+        r#"
+      - {id: ua, action: block, expression: 'http.user_agent contains "sqlmap"'}
+      - {id: cookie, action: block, expression: 'any(http.request.cookies.values[*] contains "evil")'}"#,
+    );
+    assert_status(&send_raw(&proxy, b"User-Agent: curl\r\n"), 200, "benign");
+    for (headers, what) in [
+        (&b"User-Agent: sqlmap\r\n"[..], "plain"),
+        (b"User-Agent: sqlmap\xff\r\n", "not UTF-8"),
+        (
+            b"User-Agent: curl\r\nUser-Agent: sqlmap\r\n",
+            "second user agent",
+        ),
+        (b"Cookie: a=evil\r\n", "cookie"),
+        (b"Cookie: a=evil\xff\r\n", "cookie, not UTF-8"),
+        (b"Cookie: a=1\r\nCookie: b=evil\r\n", "second cookie header"),
+    ] {
+        assert_status(&send_raw(&proxy, headers), 403, what);
+    }
+}
+
+#[test]
+fn rate_limits_can_count_by_header() {
+    let upstream = spawn_upstream();
+    let proxy = Proxy::with_rules(
+        &format!("upstream: 127.0.0.1:{upstream}"),
+        r#"
+      - id: per-key
+        action: block
+        expression: "true"
+        ratelimit:
+          characteristics: ['http.request.headers["x-api-key"]']
+          period: 60
+          requests_per_period: 1"#,
+    );
+    for (key, status) in [("a", 200), ("b", 200), ("c", 200), ("a", 403), ("d", 200)] {
+        let header = format!("X-Api-Key: {key}\r\n");
+        assert_status(&send_raw(&proxy, header.as_bytes()), status, key);
+    }
+}
+
+#[test]
+fn trusted_proxies_name_the_client() {
+    let upstream = spawn_upstream();
+    let rules = r#"
+      - {id: banned, action: block, expression: "ip.src == 192.0.2.1"}"#;
+    let forwarded = b"X-Forwarded-For: 192.0.2.1\r\nX-Forwarded-Proto: https\r\n";
+
+    let settings = format!("upstream: 127.0.0.1:{upstream}");
+    let proxy = Proxy::with_rules(&settings, rules);
+    let response = send_raw(&proxy, forwarded);
+    assert_status(&response, 200, "the header proves nothing");
+    assert!(response.contains("x-real-ip: 127.0.0.1"), "{response}");
+    assert!(
+        response.contains("x-forwarded-proto: http\\r"),
+        "{response}"
+    );
+
+    let proxy = Proxy::with_rules(
+        &format!("{settings}\ntrusted_proxies: [127.0.0.0/8]"),
+        rules,
+    );
+    assert_status(&send_raw(&proxy, forwarded), 403, "trusted");
+    let response = send_raw(
+        &proxy,
+        b"X-Forwarded-For: 192.0.2.1, 192.0.2.2\r\nX-Forwarded-Proto: https\r\n",
+    );
+    assert_status(&response, 200, "192.0.2.1 was only claimed");
+    for sent in [
+        "x-real-ip: 192.0.2.2",
+        "x-forwarded-for: 192.0.2.1, 192.0.2.2, 127.0.0.1",
+        "x-forwarded-proto: https\\r",
+    ] {
+        assert!(response.contains(sent), "{sent}: {response}");
+    }
+}
+
+#[test]
+fn response_header_rules_can_block() {
+    let upstream = spawn_upstream();
+    let proxy = Proxy::with_rules(
+        &format!("upstream: 127.0.0.1:{upstream}"),
+        r#"
+      - id: no-json
+        phase: response_headers
+        action: block
+        expression: 'http.response.content_type.media_type == "application/json"'
+        action_parameters: {response: {status_code: 502, content: "withheld"}}"#,
+    );
+    let response = send_raw(&proxy, b"");
+    assert_status(&response, 502, "blocked");
+    assert!(response.ends_with("\r\n\r\nwithheld"), "{response}");
+}
+
+#[test]
+fn requests_avoid_dead_upstreams() {
+    let (dead, alive) = (free_port(), spawn_upstream());
+    let proxy = Proxy::with_rules(
+        &format!("upstream: ['http://127.0.0.1:{dead}', 'http://127.0.0.1:{alive}']"),
+        "",
+    );
+    for _ in 0..6 {
+        let response = send_raw(&proxy, b"");
+        assert_status(&response, 200, "the other upstream answers");
+        assert!(
+            response.contains(&format!("host: 127.0.0.1:{alive}")),
+            "{response}"
+        );
+    }
+
+    let proxy = Proxy::with_rules(&format!("upstream: 127.0.0.1:{dead}"), "");
+    assert_status(&send_raw(&proxy, b""), 502, "nobody answers");
+}
+
+#[test]
+fn slow_upstreams_time_out() {
+    // Accepts connections, through the backlog, and never answers.
+    let silent = listen_unique();
+    let port = silent.local_addr().unwrap().port();
+    let proxy = Proxy::with_rules(
+        &format!("upstream: 127.0.0.1:{port}\nupstream_timeouts: {{read: 1}}"),
+        "",
+    );
+    assert_status(&send_raw(&proxy, b""), 504, "read timeout");
+}
+
+#[test]
+fn metrics_count_actions_and_rules() {
+    let (upstream, metrics) = (spawn_upstream(), free_port());
+    let proxy = Proxy::with_rules(
+        &format!("upstream: 127.0.0.1:{upstream}\nmetrics: {{listen: '127.0.0.1:{metrics}'}}"),
+        r#"
+      - {id: ua, action: block, expression: 'http.user_agent == "bad"'}"#,
+    );
+    send_raw(&proxy, b"");
+    send_raw(&proxy, b"User-Agent: bad\r\n");
+
+    let mut stream = TcpStream::connect(("127.0.0.1", metrics)).unwrap();
+    stream
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut body = String::new();
+    stream.read_to_string(&mut body).unwrap();
+    for line in [
+        r#"openshield_waf_actions_total{action="block"} 1"#,
+        r#"openshield_waf_actions_total{action="pass"} 1"#,
+        r#"openshield_waf_rule_matches_total{rule="ua"} 1"#,
+        "openshield_request_duration_seconds_count 2",
+    ] {
+        assert!(body.contains(line), "{line}: {body}");
+    }
+}
+
+/// Runs the binary on `config` until it exits by itself, and returns whether
+/// it succeeded and what it printed.
+fn run_to_exit(config: &str, test: bool) -> (bool, String) {
+    let dir = test_dir(free_port());
+    let path = dir.join("config.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "{config}\npid_file: {dir}/pid\nupgrade_sock: {dir}/sock\n",
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+    let mut command = openshield(&path);
+    if test {
+        command.arg("--test");
+    }
+    let output = dir.join("output.log");
+    let mut child = command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&output).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let output = std::fs::read_to_string(&output).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let status = status.unwrap_or_else(|| panic!("still running\n{output}"));
+    (status.success(), output)
+}
+
+#[test]
+fn bad_configurations_are_refused() {
+    let base = "listen: 127.0.0.1:0\nupstream: 127.0.0.1:1";
+    let (ok, output) = run_to_exit(base, true);
+    assert!(ok, "{output}");
+
+    let tls = "tls: {cert: /nonexistent.pem, key: /nonexistent.key}";
+    let ratelimit = r#"rulesets:
+  - name: main
+    kind: root
+    rules:
+      - {id: rl, action: block, expression: "true", ratelimit: {characteristics: [ip.source]}}"#;
+    for (extra, expected) in [
+        ("detecion_only: true", "detecion_only"),
+        (tls, "/nonexistent.pem"),
+        (ratelimit, "ip.source"),
+    ] {
+        for test in [true, false] {
+            let (ok, output) = run_to_exit(&format!("{base}\n{extra}"), test);
+            assert!(!ok && output.contains(expected), "{expected}: {output}");
+        }
+    }
+
+    // A port that is taken only matters when actually starting.
+    let taken = listen_unique();
+    let config = format!("listen: {}\nupstream: b", taken.local_addr().unwrap());
+    let (ok, output) = run_to_exit(&config, false);
+    assert!(!ok && output.contains("Failed to listen"), "{output}");
+    let (ok, output) = run_to_exit(&config, true);
+    assert!(ok, "{output}");
+}
+
+#[test]
+fn a_bad_configuration_does_not_stop_a_running_proxy() {
+    let upstream = spawn_upstream();
+    let mut proxy = Proxy::with_rules(&format!("upstream: 127.0.0.1:{upstream}"), "");
+    std::fs::write(proxy.log_dir.join("config.yaml"), "listen: [").unwrap();
+    let hup = Command::new("kill")
+        .args(["-HUP", &proxy.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(hup.success());
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !proxy.logs().contains("Not reloading") {
+        assert!(Instant::now() < deadline, "{}", proxy.logs());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(proxy.child.try_wait().unwrap().is_none(), "still running");
+    assert_status(&send_raw(&proxy, b""), 200, "still serving");
 }

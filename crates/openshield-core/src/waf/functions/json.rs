@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use serde_json::Value;
@@ -40,16 +41,65 @@ fn lookup_keys(params: &mut dyn ExactSizeIterator<Item = FunctionParam<'_>>) -> 
         .collect()
 }
 
-fn lookup(input: &[u8], keys: &[JsonKey]) -> Option<Value> {
-    let json: Value = serde_json::from_slice(input).ok()?;
-    let mut current = &json;
+fn find<'v>(json: &'v Value, keys: &[JsonKey]) -> Option<&'v Value> {
+    let mut current = json;
     for key in keys {
         current = match key {
             JsonKey::String(s) => current.get(s.as_str())?,
             JsonKey::Index(i) => current.get(usize::try_from(*i).ok()?)?,
         };
     }
-    Some(current.clone())
+    Some(current)
+}
+
+/// The last document parsed, and `None` for one that is not JSON.
+struct Parsed {
+    input: Vec<u8>,
+    json: Option<Value>,
+}
+
+thread_local! {
+    /// Wirefilter calls the functions without any request state, so rules
+    /// that look into the same body share its parsed form through here.
+    /// Only filled while a [`JsonCache`] is alive.
+    static CACHE: RefCell<Option<Parsed>> = const { RefCell::new(None) };
+    static CACHING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While alive, JSON lookups on this thread parse a document once however
+/// many times they read it. Dropping it forgets the document.
+pub struct JsonCache(());
+
+impl JsonCache {
+    pub fn enable() -> Self {
+        CACHING.set(true);
+        Self(())
+    }
+}
+
+impl Drop for JsonCache {
+    fn drop(&mut self) {
+        CACHING.set(false);
+        CACHE.take();
+    }
+}
+
+fn lookup(input: &[u8], keys: &[JsonKey]) -> Option<Value> {
+    let parse = || serde_json::from_slice::<Value>(input).ok();
+    if !CACHING.get() {
+        return find(&parse()?, keys).cloned();
+    }
+    CACHE.with_borrow_mut(|cache| {
+        // Comparing the bytes is far cheaper than parsing them, and unlike
+        // comparing addresses it cannot mistake one document for another.
+        if cache.as_ref().is_none_or(|c| c.input != input) {
+            *cache = Some(Parsed {
+                input: input.to_vec(),
+                json: parse(),
+            });
+        }
+        find(cache.as_ref()?.json.as_ref()?, keys).cloned()
+    })
 }
 
 pub struct LookupJsonStringFunction;
@@ -163,6 +213,20 @@ mod tests {
     use crate::waf::functions::test_support::eval_bytes;
 
     const SRC: &str = "http.request.body.raw";
+
+    #[test]
+    fn cached_documents_are_not_mixed_up() {
+        let check = |body: &[u8], role: &str| {
+            let expr = format!(r#"lookup_json_string({SRC}, "role") == "{role}""#);
+            assert!(eval_bytes(&expr, SRC, body), "{role}");
+        };
+        let _cache = super::JsonCache::enable();
+        for _ in 0..2 {
+            check(br#"{"role":"admin"}"#, "admin");
+            check(br#"{"role":"guest"}"#, "guest");
+            check(b"not json at all.", "");
+        }
+    }
 
     #[test]
     fn top_level_string() {

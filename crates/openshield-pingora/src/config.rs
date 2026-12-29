@@ -3,12 +3,17 @@
 //! Both live in one YAML file. The server keys are read here; every other
 //! key belongs to [`WafConfig`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use openshield_core::BodySettings;
+use ip_network::IpNetwork;
 use openshield_core::config::WafConfig;
 use openshield_core::logging::{AuditLogConfig, LogFormat};
-use serde::Deserialize;
+use openshield_core::{BodySettings, parse_network};
+use serde::de::{Error as _, IgnoredAny};
+use serde::{Deserialize, Deserializer};
+
+use crate::upstream::{Upstream, UpstreamTimeouts};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -33,7 +38,17 @@ impl Default for LoggingConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServerConfig {
     pub listen: String,
-    pub upstream: String,
+
+    /// One server or a list of them.
+    #[serde(deserialize_with = "upstreams")]
+    pub upstream: Vec<Upstream>,
+
+    #[serde(default)]
+    pub upstream_timeouts: UpstreamTimeouts,
+
+    /// Proxies whose `X-Forwarded-For` names the client.
+    #[serde(default, deserialize_with = "networks")]
+    pub trusted_proxies: Vec<IpNetwork>,
 
     #[serde(default)]
     pub tls: Option<TlsConfig>,
@@ -69,21 +84,29 @@ pub struct ServerConfig {
 
     #[serde(flatten)]
     pub waf: WafConfig,
+
+    /// Whatever no field above claimed. `deny_unknown_fields` does not work
+    /// together with `flatten`. Must stay last.
+    #[serde(flatten)]
+    unknown: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GeoIpConfig {
     pub city_mmdb: PathBuf,
     pub asn_mmdb: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     pub cert: PathBuf,
     pub key: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetricsConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -104,6 +127,10 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.unknown.is_empty() {
+            let keys: Vec<&str> = self.unknown.keys().map(String::as_str).collect();
+            return Err(format!("unknown configuration keys: {}", keys.join(", ")).into());
+        }
         if self.listen.is_empty() {
             return Err("listen address is required".into());
         }
@@ -112,6 +139,29 @@ impl ServerConfig {
         }
         self.waf.validate()
     }
+}
+
+fn upstreams<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Upstream>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    let urls = match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(url) => vec![url],
+        OneOrMany::Many(urls) => urls,
+    };
+    urls.iter()
+        .map(|url| url.parse().map_err(D::Error::custom))
+        .collect()
+}
+
+fn networks<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<IpNetwork>, D::Error> {
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|network| parse_network(network).map_err(D::Error::custom))
+        .collect()
 }
 
 fn default_true() -> bool {
@@ -136,7 +186,9 @@ mod tests {
         let cfg = ServerConfig::from_yaml(
             r#"
 listen: "127.0.0.1:8080"
-upstream: "https://app.internal"
+upstream: ["https://app.internal", "http://10.0.0.5:3000"]
+upstream_timeouts: {read: 300}
+trusted_proxies: [10.0.0.0/8, 192.0.2.1]
 workers: 2
 upstream_keepalive_pool: 64
 tls: {cert: c.pem, key: k.pem}
@@ -159,6 +211,11 @@ rulesets:
         )
         .unwrap();
         assert_eq!(cfg.listen, "127.0.0.1:8080");
+        let upstreams: Vec<String> = cfg.upstream.iter().map(|u| u.to_string()).collect();
+        assert_eq!(upstreams, ["https://app.internal", "http://10.0.0.5:3000"]);
+        assert_eq!(cfg.upstream_timeouts.read, 300);
+        assert_eq!(cfg.upstream_timeouts.connect, 10);
+        assert_eq!(cfg.trusted_proxies.len(), 2);
         assert_eq!(cfg.workers, Some(2));
         assert_eq!(cfg.upstream_keepalive_pool, Some(64));
         assert_eq!(cfg.pid_file, "/tmp/openshield.pid");
@@ -194,6 +251,42 @@ rulesets:
     fn missing_server_keys_are_rejected() {
         assert!(ServerConfig::from_yaml("upstream: b\n").is_err());
         assert!(ServerConfig::from_yaml("listen: ''\nupstream: b\n").is_err());
+    }
+
+    #[test]
+    fn invalid_values_are_rejected() {
+        for (yaml, expected) in [
+            ("upstream: 'ftp://app'", "invalid upstream 'ftp://app'"),
+            ("upstream: ['app', 'app:x']", "invalid upstream 'app:x'"),
+            ("upstream: []", "upstream address is required"),
+            (
+                "upstream: b\ntrusted_proxies: [nope]",
+                "invalid IP or CIDR 'nope'",
+            ),
+            (
+                "upstream: b\nupstream_timeouts: {conect: 1}",
+                "unknown field `conect`",
+            ),
+        ] {
+            let err = ServerConfig::from_yaml(&format!("listen: a\n{yaml}\n")).unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn misspelled_keys_are_rejected() {
+        for (yaml, expected) in [
+            (
+                "detecion_only: true\nworker: 2",
+                "unknown configuration keys: detecion_only, worker",
+            ),
+            ("tls: {cert: a, key: b, ca: c}", "ca"),
+            ("rulesets: [{name: a, rule: []}]", "rule"),
+        ] {
+            let err =
+                ServerConfig::from_yaml(&format!("listen: a\nupstream: b\n{yaml}\n")).unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
     }
 
     #[test]
